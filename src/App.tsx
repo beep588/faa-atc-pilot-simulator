@@ -272,11 +272,21 @@ export default function App() {
         const loaded = await loadAirportData(icao);
         setAirport(loaded);
         initializeSession(loaded, simRef.current.pilotLevel, simRef.current.mode);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : `Could not load airport ${icao}.`;
+        emitPilotEvents(
+          [{ entry: { speaker: 'CFI_COACH', text: msg, severity: 'error' } }],
+          simRef.current.simTimeSec
+        );
+        emitAtcEvents(
+          [{ type: 'RADIO', entry: { speaker: 'SYSTEM', text: msg, severity: 'error' } }],
+          simRef.current.simTimeSec
+        );
       } finally {
         setLoadingAirport(false);
       }
     },
-    [initializeSession]
+    [emitAtcEvents, emitPilotEvents, initializeSession]
   );
 
   useEffect(() => {

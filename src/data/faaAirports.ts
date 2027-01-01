@@ -21,6 +21,7 @@ const FAA_ENDPOINTS = {
   apron: `${FAA_ARCGIS_BASE}/AM_Apron/FeatureServer/0/query`,
   hotspot: `${FAA_ARCGIS_BASE}/AM_Hotspot/FeatureServer/0/query`,
   airports: `${FAA_ARCGIS_BASE}/US_Airport/FeatureServer/0/query`,
+  airportsAlt: `${FAA_ARCGIS_BASE}/Airports/FeatureServer/0/query`,
 };
 
 /**
@@ -699,75 +700,255 @@ async function fetchArcGisGeoJson(url: string, center: GeoPoint, deltaDeg = 0.03
 }
 
 /**
- * Loads real FAA AIS Open Data ArcGIS layers (AM_Runway, AM_Taxiway, AM_Apron, AM_Hotspot)
- * for any US ICAO airport, merging live FAA geometry overlays with guaranteed connected
- * taxiway routing geometry so aircraft pathfinding is always reliable.
+ * Extracts runway endpoints, true heading, length, and designators from live FAA Runways / AM_Runway GeoJSON
  */
-export async function loadAirportData(icaoInput: string): Promise<AirportData> {
-  const icao = icaoInput.trim().toUpperCase();
-  const preset = PRESET_AIRPORTS[icao];
+function extractPrimaryRunwayFromFeatures(
+  features: GeoJsonFeature[],
+  center: GeoPoint
+): {
+  end1: string;
+  end2: string;
+  heading1Deg: number;
+  lengthM: number;
+  widthM: number;
+  rwyCenter: GeoPoint;
+} | null {
+  let best: {
+    end1: string;
+    end2: string;
+    heading1Deg: number;
+    lengthM: number;
+    widthM: number;
+    rwyCenter: GeoPoint;
+  } | null = null;
 
-  // Determine airport center (from preset or live FAA Airports lookup)
-  let base: AirportData;
-  if (preset) {
-    base = structuredClone(preset);
-  } else {
-    // Attempt to locate unknown US ICAO code via FAA US_Airport endpoint
-    let foundCenter: GeoPoint | null = null;
-    let foundName = `${icao} Airport`;
+  for (const f of features) {
+    const geom = f.geometry;
+    if (!geom) continue;
+    const props = f.properties ?? {};
+    const rawDesig = String(
+      props.DESIGNATOR ?? props.RWY_ID ?? props.IDENT ?? props.NAME ?? ''
+    )
+      .trim()
+      .toUpperCase();
+
+    let p1: GeoPoint | null = null;
+    let p2: GeoPoint | null = null;
+
+    if (geom.type === 'LineString' && Array.isArray(geom.coordinates) && geom.coordinates.length >= 2) {
+      const coords = geom.coordinates as number[][];
+      p1 = { lon: Number(coords[0][0]), lat: Number(coords[0][1]) };
+      p2 = {
+        lon: Number(coords[coords.length - 1][0]),
+        lat: Number(coords[coords.length - 1][1]),
+      };
+    } else if (geom.type === 'Polygon') {
+      const ring = extractRing(geom.coordinates);
+      if (ring.length >= 4) {
+        // Find the two farthest vertices along the runway polygon to estimate centerline
+        let maxD = 0;
+        for (let i = 0; i < ring.length; i++) {
+          for (let j = i + 1; j < ring.length; j++) {
+            const a = geoToXY(ring[i], center);
+            const b = geoToXY(ring[j], center);
+            const d = Math.hypot(b.x - a.x, b.y - a.y);
+            if (d > maxD) {
+              maxD = d;
+              p1 = ring[i];
+              p2 = ring[j];
+            }
+          }
+        }
+      }
+    }
+
+    if (!p1 || !p2) continue;
+    const xy1 = geoToXY(p1, center);
+    const xy2 = geoToXY(p2, center);
+    const lenM = Math.hypot(xy2.x - xy1.x, xy2.y - xy1.y);
+    if (lenM < 450) continue; // Ignore helipads or tiny stubs
+
+    let hdg1 = bearingXY(xy1, xy2);
+    let end1 = '';
+    let end2 = '';
+
+    const parts = rawDesig.split('/').map((s) => s.trim()).filter(Boolean);
+    if (parts.length === 2) {
+      // Align end1 with hdg1 (runway number ~ heading / 10)
+      const n1 = parseInt(parts[0], 10);
+      const n2 = parseInt(parts[1], 10);
+      if (!isNaN(n1) && !isNaN(n2)) {
+        const diff1 = Math.abs((((hdg1 - n1 * 10) + 540) % 360) - 180);
+        const diff2 = Math.abs((((hdg1 - n2 * 10) + 540) % 360) - 180);
+        if (diff1 <= diff2) {
+          end1 = parts[0];
+          end2 = parts[1];
+        } else {
+          end1 = parts[1];
+          end2 = parts[0];
+          hdg1 = (hdg1 + 180) % 360;
+        }
+      }
+    }
+
+    if (!end1 || !end2) {
+      const r1 = Math.max(1, Math.min(36, Math.round(hdg1 / 10) || 36));
+      const r2 = ((r1 + 17) % 36) + 1;
+      end1 = String(r1).padStart(2, '0');
+      end2 = String(r2).padStart(2, '0');
+    }
+
+    const widthFt = Number(props.WIDTH ?? props.RWY_WIDTH ?? 150);
+    const widthM = Math.max(25, Math.min(70, (isNaN(widthFt) ? 150 : widthFt) * 0.3048));
+    const rwyCenter: GeoPoint = {
+      lat: (p1.lat + p2.lat) / 2,
+      lon: (p1.lon + p2.lon) / 2,
+    };
+
+    if (!best || lenM > best.lengthM) {
+      best = { end1, end2, heading1Deg: hdg1, lengthM: lenM, widthM, rwyCenter };
+    }
+  }
+
+  return best;
+}
+
+async function lookupFaaAirportPoint(icao: string, iata: string): Promise<{
+  center: GeoPoint;
+  name: string;
+  city: string;
+  elevationFt: number;
+} | null> {
+  const safeIcao = icao.replace(/[^A-Z0-9]/g, '');
+  const safeIata = iata.replace(/[^A-Z0-9]/g, '');
+  const queries = [
+    { url: FAA_ENDPOINTS.airports, where: `ICAO_ID='${safeIcao}' OR IDENT='${safeIata}'` },
+    { url: FAA_ENDPOINTS.airportsAlt, where: `ICAO_ID='${safeIcao}' OR IDENT='${safeIata}'` },
+  ];
+
+  for (const q of queries) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const iata = icao.startsWith('K') && icao.length === 4 ? icao.slice(1) : icao;
       const qs = new URLSearchParams({
-        where: `ICAO_ID='${icao}' OR IDENT='${iata}'`,
+        where: q.where,
         outFields: '*',
         outSR: '4326',
         f: 'geojson',
       });
-      const res = await fetch(`${FAA_ENDPOINTS.airports}?${qs.toString()}`);
-      if (res.ok) {
-        const json = (await res.json()) as Partial<GeoJsonCollection>;
-        const feat = json.features?.[0];
-        if (feat?.geometry?.type === 'Point' && Array.isArray(feat.geometry.coordinates)) {
-          const [lon, lat] = feat.geometry.coordinates as number[];
-          foundCenter = { lat, lon };
-          foundName = String(feat.properties?.NAME ?? feat.properties?.ARPT_NAME ?? foundName);
-        }
+      const res = await fetch(`${q.url}?${qs.toString()}`, { signal: controller.signal });
+      if (!res.ok) continue;
+      const json = (await res.json()) as Partial<GeoJsonCollection>;
+      const feat = json.features?.[0];
+      if (feat?.geometry?.type === 'Point' && Array.isArray(feat.geometry.coordinates)) {
+        const [lon, lat] = feat.geometry.coordinates as number[];
+        const props = feat.properties ?? {};
+        const name = String(props.NAME ?? props.ARPT_NAME ?? `${safeIcao} Airport`);
+        const city = String(props.SERVCITY ?? props.CITY ?? props.STATE ?? 'United States');
+        const elev = Number(props.ELEVATION ?? props.ELEV ?? 100);
+        return {
+          center: { lat, lon },
+          name,
+          city,
+          elevationFt: isNaN(elev) ? 100 : Math.round(elev),
+        };
       }
     } catch {
-      // Fallback handled below
+      // try next endpoint
+    } finally {
+      clearTimeout(timer);
     }
+  }
+  return null;
+}
 
-    const center = foundCenter ?? { lat: 32.733556, lon: -117.189667 };
+/**
+ * Loads real FAA AIS Open Data ArcGIS layers (AM_Runway, AM_Taxiway, AM_Apron, AM_Hotspot)
+ * for any US ICAO or 3-letter FAA airport code, dynamically building accurate runways
+ * from live FAA geometry for any airport in the United States.
+ */
+export async function loadAirportData(icaoInput: string): Promise<AirportData> {
+  const rawCode = icaoInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const iata = rawCode.length === 4 && rawCode.startsWith('K') ? rawCode.slice(1) : rawCode;
+  const icao = rawCode.length === 3 && /^[A-Z]{3}$/.test(rawCode) ? `K${rawCode}` : rawCode;
+
+  const preset = PRESET_AIRPORTS[icao] ?? PRESET_AIRPORTS[`K${iata}`];
+
+  // Determine airport center (from preset or live FAA Airports lookup)
+  let base: AirportData | null = preset ? structuredClone(preset) : null;
+  let lookupCenter: GeoPoint;
+  let lookupMeta: { name: string; city: string; elevationFt: number } | null = null;
+
+  if (base) {
+    lookupCenter = base.center;
+  } else {
+    const found = await lookupFaaAirportPoint(icao, iata);
+    if (!found) {
+      throw new Error(`Airport "${rawCode}" was not found in the FAA database.`);
+    }
+    lookupCenter = found.center;
+    lookupMeta = { name: found.name, city: found.city, elevationFt: found.elevationFt };
+  }
+
+  // Fetch live FAA AIS ArcGIS GeoJSON layers in parallel
+  const [rwyRaw, twyRaw, apronRaw, hsRaw] = await Promise.all([
+    fetchArcGisGeoJson(FAA_ENDPOINTS.runwayAlt, lookupCenter).then((r) =>
+      r.length > 0 ? r : fetchArcGisGeoJson(FAA_ENDPOINTS.runway, lookupCenter)
+    ),
+    fetchArcGisGeoJson(FAA_ENDPOINTS.taxiway, lookupCenter),
+    fetchArcGisGeoJson(FAA_ENDPOINTS.apron, lookupCenter),
+    fetchArcGisGeoJson(FAA_ENDPOINTS.hotspot, lookupCenter),
+  ]);
+
+  // If this is a dynamically searched US airport (not a preset), construct it from its REAL live FAA runway!
+  if (!base && lookupMeta) {
+    const realRwy = extractPrimaryRunwayFromFeatures(rwyRaw, lookupCenter);
+    const primary = realRwy ?? {
+      end1: '09',
+      end2: '27',
+      heading1Deg: 90,
+      lengthM: 2200,
+      widthM: 45,
+      rwyCenter: lookupCenter,
+    };
+
     base = buildAirportFromRunwayAxis({
       icao,
-      iata: icao.startsWith('K') ? icao.slice(1) : icao,
-      name: foundName,
-      city: 'United States',
-      elevationFt: 100,
-      center,
-      activeRunway: '27',
-      wind: { directionDeg: 270, speedKts: 8 },
+      iata,
+      name: lookupMeta.name,
+      city: lookupMeta.city,
+      elevationFt: lookupMeta.elevationFt,
+      center: primary.rwyCenter,
+      activeRunway: primary.end2,
+      wind: { directionDeg: Math.round((primary.heading1Deg + 180) % 360), speedKts: 8 },
       altimeter: '29.92',
       atisCode: 'ALPHA',
-      primaryRunway: { end1: '09', end2: '27', heading1Deg: 90, lengthM: 2800, widthM: 55 },
-      southTaxiwayName: 'B',
-      northTaxiwayName: 'C',
+      primaryRunway: {
+        end1: primary.end1,
+        end2: primary.end2,
+        heading1Deg: primary.heading1Deg,
+        lengthM: primary.lengthM,
+        widthM: primary.widthM,
+      },
+      southTaxiwayName: 'A',
+      northTaxiwayName: 'B',
       southConnectors: [
-        { name: 'B5', frac: 0.05 },
-        { name: 'B4', frac: 0.28 },
-        { name: 'B3', frac: 0.52 },
-        { name: 'B2', frac: 0.76 },
-        { name: 'B1', frac: 0.96 },
+        { name: 'A5', frac: 0.04 },
+        { name: 'A4', frac: 0.27 },
+        { name: 'A3', frac: 0.50 },
+        { name: 'A2', frac: 0.74 },
+        { name: 'A1', frac: 0.96 },
       ],
       northConnectors: [
-        { name: 'C3', frac: 0.15 },
-        { name: 'C2', frac: 0.50 },
-        { name: 'C1', frac: 0.90 },
+        { name: 'B3', frac: 0.14 },
+        { name: 'B2', frac: 0.50 },
+        { name: 'B1', frac: 0.90 },
       ],
       gates: [
-        { id: 'G1', name: 'G1', terminal: 'Terminal', frac: 0.30, side: 'south', distM: 105 },
-        { id: 'G2', name: 'G2', terminal: 'Terminal', frac: 0.52, side: 'south', distM: 105 },
-        { id: 'G3', name: 'G3', terminal: 'Terminal', frac: 0.72, side: 'south', distM: 105 },
+        { id: 'G1', name: 'G1', terminal: 'Main Ramp', frac: 0.28, side: 'south', distM: 105 },
+        { id: 'G2', name: 'G2', terminal: 'Main Ramp', frac: 0.50, side: 'south', distM: 105 },
+        { id: 'G3', name: 'G3', terminal: 'Main Ramp', frac: 0.72, side: 'south', distM: 105 },
+        { id: 'GA1', name: 'GA1', terminal: 'North GA', frac: 0.45, side: 'north', distM: 95 },
       ],
       hotspots: [
         {
@@ -776,24 +957,17 @@ export async function loadAirportData(icaoInput: string): Promise<AirportData> {
           description: 'Runway entrance hold-short junction.',
           frac: 0.90,
           side: 'south',
-          distM: 100,
-          radiusM: 85,
+          distM: 95,
+          radiusM: 80,
         },
       ],
     });
   }
 
-  // Fetch live FAA AIS ArcGIS GeoJSON layers in parallel
-  const [rwyRaw, twyRaw, apronRaw, hsRaw] = await Promise.all([
-    fetchArcGisGeoJson(FAA_ENDPOINTS.runway, base.center).then((r) =>
-      r.length > 0 ? r : fetchArcGisGeoJson(FAA_ENDPOINTS.runwayAlt, base.center)
-    ),
-    fetchArcGisGeoJson(FAA_ENDPOINTS.taxiway, base.center),
-    fetchArcGisGeoJson(FAA_ENDPOINTS.apron, base.center),
-    fetchArcGisGeoJson(FAA_ENDPOINTS.hotspot, base.center),
-  ]);
-
   const totalLive = rwyRaw.length + twyRaw.length + apronRaw.length + hsRaw.length;
+  if (!base) {
+    throw new Error(`Could not initialize airport ${icao}.`);
+  }
   if (totalLive === 0) {
     return base;
   }

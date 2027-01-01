@@ -9,6 +9,7 @@ import {
   Play,
   Radar,
   RotateCcw,
+  Search,
   ShieldCheck,
   Upload,
   Wind,
@@ -130,20 +131,32 @@ export const TopHud: React.FC<TopHudProps> = ({
           ))}
         </div>
 
-        {/* Custom US ICAO Loader */}
-        <form onSubmit={handleCustomSubmit} className="hidden lg:flex items-center gap-1">
-          <input
-            type="text"
-            value={customIcao}
-            onChange={(e) => setCustomIcao(e.target.value.toUpperCase())}
-            placeholder="ICAO..."
-            maxLength={4}
-            className="w-16 px-2 py-1 rounded-md bg-slate-900 border border-slate-800 text-[11px] font-mono-atc text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
-          />
+        {/* Custom US Airport Search (Any 3- or 4-letter FAA/ICAO code) */}
+        <form onSubmit={handleCustomSubmit} className="flex items-center gap-1 shrink-0">
+          <div className="relative flex items-center">
+            <Search className="w-3 h-3 text-slate-400 absolute left-2 pointer-events-none" />
+            <input
+              type="text"
+              value={customIcao}
+              onChange={(e) => setCustomIcao(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+              placeholder="Any code (KSFO)..."
+              maxLength={4}
+              disabled={loadingAirport}
+              className="w-28 sm:w-32 pl-6 pr-2 py-1 rounded-l-md bg-slate-900 border border-slate-700 text-[11px] font-mono-atc text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+            />
+            <button
+              type="submit"
+              disabled={loadingAirport || customIcao.trim().length < 3}
+              className="px-2 py-1 rounded-r-md bg-cyan-500/20 hover:bg-cyan-500/35 disabled:opacity-40 border border-l-0 border-cyan-500/45 text-[10px] font-mono-atc font-bold text-cyan-200 transition"
+              title="Load Any US Airport from FAA Database"
+            >
+              GO
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 transition"
+            className="hidden sm:inline-flex p-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 transition"
             title="Load Local GeoJSON Airport File"
           >
             <Upload className="w-3.5 h-3.5" />
