@@ -38,6 +38,10 @@ import {
   getWordBankForStage,
   handlePilotTransmission,
 } from './engine/pilotAtcAi';
+import {
+  AmbientDirectorState,
+  stepAmbientAiTraffic,
+} from './engine/ambientTraffic';
 import { TopHud } from './components/TopHud';
 import { FlightStripPanel } from './components/FlightStripPanel';
 import { RadarCanvas } from './components/RadarCanvas';
@@ -59,6 +63,10 @@ export default function App() {
   );
   const [pilotLogs, setPilotLogs] = useState<PilotCommsEntry[]>([]);
   const manualTurnRef = useRef<-1 | 0 | 1>(0);
+  const ambientDirectorRef = useRef<AmbientDirectorState>({
+    lastActionSec: -6,
+    lastSpawnSec: 0,
+  });
 
   // ATC Mode + Ambient Traffic state
   const [aircraft, setAircraft] = useState<Aircraft[]>([]);
@@ -161,29 +169,45 @@ export default function App() {
     }
   }, []);
 
-  const emitPilotEvents = useCallback((events: PilotSimEvent[], currentSimTime: number) => {
-    const newLogs: PilotCommsEntry[] = [];
-    for (const ev of events) {
-      newLogs.push({
-        id: `PLOG_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        simTimeSec: currentSimTime,
-        ...ev.entry,
-      });
-      if (ev.speakText) {
-        // Distinct TTS voice pitch/seed for Ground ATC vs Tower ATC
-        const isGround = ev.voiceRole === 'GROUND';
-        radioVoice.speakPilotReadback(
-          ev.speakText,
-          isGround ? 2 : 5,
-          isGround ? 0.94 : 1.06,
-          1.06
-        );
+  const emitPilotEvents = useCallback(
+    (
+      events: (PilotSimEvent & {
+        isAmbient?: boolean;
+        pilotVoiceSeed?: number;
+        pilotPitch?: number;
+        pilotRate?: number;
+      })[],
+      currentSimTime: number
+    ) => {
+      const newLogs: PilotCommsEntry[] = [];
+      for (const ev of events) {
+        newLogs.push({
+          id: `PLOG_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          simTimeSec: currentSimTime,
+          ...ev.entry,
+        });
+        if (ev.speakText) {
+          if (ev.entry.speaker === 'AI_PILOT') {
+            // Each AI pilot gets their own distinct voice & pitch!
+            radioVoice.speakPilotReadback(
+              ev.speakText,
+              ev.pilotVoiceSeed ?? 1,
+              ev.pilotPitch ?? 1.0,
+              ev.pilotRate,
+              true
+            );
+          } else {
+            // ATC Ground & Tower always use the default/selected ATC voice!
+            radioVoice.speakAtc(ev.speakText, !ev.isAmbient);
+          }
+        }
       }
-    }
-    if (newLogs.length > 0) {
-      setPilotLogs((prev) => [...prev.slice(-100), ...newLogs]);
-    }
-  }, []);
+      if (newLogs.length > 0) {
+        setPilotLogs((prev) => [...prev.slice(-100), ...newLogs]);
+      }
+    },
+    []
+  );
 
   const initializeSession = useCallback(
     (apt: AirportData, lvl: PilotLevel, targetMode: 'PILOT' | 'ATC') => {
@@ -222,22 +246,24 @@ export default function App() {
         initialList.push(arr1.aircraft);
         atcInitEvents.push({ ...arr1.event, speakText: undefined });
       } else {
-        // Ambient AI traffic for Pilot Levels 2 & 3
+        // Live AI traffic for Pilot Mode (Levels 1-3) — actually moves & talks to ATC!
+        ambientDirectorRef.current = { lastActionSec: -6, lastSpawnSec: 0 };
+        const reserved = [{ callsign: newPilot.callsign } as Aircraft];
         if (cfg.aiTrafficCount >= 1) {
-          const d1 = spawnDeparture(apt, initialList, 0, 'SWA89');
+          const d1 = spawnDeparture(apt, [...initialList, ...reserved], 0, 'SWA89');
           initialList.push(d1.aircraft);
         }
         if (cfg.aiTrafficCount >= 2) {
-          const d2 = spawnDeparture(apt, initialList, 0, 'DAL104');
-          initialList.push(d2.aircraft);
+          const a1 = spawnArrival(apt, [...initialList, ...reserved], 0, 'UAL412', 2.8);
+          initialList.push(a1.aircraft);
         }
         if (cfg.aiTrafficCount >= 3) {
-          const d3 = spawnDeparture(apt, initialList, 0, 'ASA318');
-          initialList.push(d3.aircraft);
+          const d2 = spawnDeparture(apt, [...initialList, ...reserved], 0, 'DAL104');
+          initialList.push(d2.aircraft);
         }
         if (cfg.aiTrafficCount >= 4) {
-          const d4 = spawnDeparture(apt, initialList, 0, 'AAL742');
-          initialList.push(d4.aircraft);
+          const d3 = spawnDeparture(apt, [...initialList, ...reserved], 0, 'ASA318');
+          initialList.push(d3.aircraft);
         }
       }
 
@@ -323,6 +349,27 @@ export default function App() {
           setPilot(pRes.pilot);
           if (pRes.events.length > 0) {
             emitPilotEvents(pRes.events, nextTime);
+          }
+
+          // Step autonomous moving AI traffic & live ATC <-> AI Pilot radio chatter!
+          const aiRes = stepAmbientAiTraffic(
+            s.aircraft,
+            s.metrics,
+            ambientDirectorRef.current,
+            nextTime,
+            dt,
+            s.airport,
+            s.graph,
+            pRes.pilot,
+            s.levelConfig
+          );
+          ambientDirectorRef.current = aiRes.director;
+          simRef.current.aircraft = aiRes.aircraft;
+          simRef.current.metrics = aiRes.metrics;
+          setAircraft(aiRes.aircraft);
+          setMetrics(aiRes.metrics);
+          if (aiRes.commsEvents.length > 0) {
+            emitPilotEvents(aiRes.commsEvents, nextTime);
           }
         } else {
           const res = stepSimulation(

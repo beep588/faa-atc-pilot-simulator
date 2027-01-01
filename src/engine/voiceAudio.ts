@@ -1,22 +1,68 @@
 /**
- * VHF Aviation Radio Audio + Web Speech API (TTS readbacks & PTT SpeechRecognition)
+ * VHF Aviation Radio Audio + Web Speech API (Customizable ATC & distinct Pilot TTS voices + PTT Mic)
  */
+
+export interface VoiceSettings {
+  atcVoiceURI: string; // '' = System Default
+  pilotVoiceMode: 'AUTO_DISTINCT' | 'CUSTOM';
+  pilotVoiceURI: string;
+  speechRate: number; // 0.85 - 1.35
+  aiChatterAudio: boolean;
+}
+
+export interface AvailableVoice {
+  voiceURI: string;
+  name: string;
+  lang: string;
+  isDefault: boolean;
+}
 
 class RadioVoiceEngine {
   private audioCtx: AudioContext | null = null;
   private muted = false;
   private voices: SpeechSynthesisVoice[] = [];
+  private listeners = new Set<() => void>();
+  private settings: VoiceSettings = {
+    atcVoiceURI: '',
+    pilotVoiceMode: 'AUTO_DISTINCT',
+    pilotVoiceURI: '',
+    speechRate: 1.06,
+    aiChatterAudio: true,
+  };
 
   constructor() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       const loadVoices = () => {
-        this.voices = window.speechSynthesis
-          .getVoices()
-          .filter((v) => v.lang.toLowerCase().startsWith('en'));
+        const all = window.speechSynthesis.getVoices();
+        const en = all.filter((v) => v.lang.toLowerCase().startsWith('en'));
+        this.voices = en.length > 0 ? en : all;
+        this.listeners.forEach((fn) => fn());
       };
       loadVoices();
       window.speechSynthesis.onvoiceschanged = loadVoices;
     }
+  }
+
+  subscribeVoices(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  getAvailableVoices(): AvailableVoice[] {
+    return this.voices.map((v) => ({
+      voiceURI: v.voiceURI,
+      name: v.name,
+      lang: v.lang,
+      isDefault: v.default,
+    }));
+  }
+
+  getSettings(): VoiceSettings {
+    return { ...this.settings };
+  }
+
+  updateSettings(partial: Partial<VoiceSettings>) {
+    this.settings = { ...this.settings, ...partial };
   }
 
   setMuted(muted: boolean) {
@@ -33,7 +79,9 @@ class RadioVoiceEngine {
   private getAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.audioCtx) {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (Ctx) {
         this.audioCtx = new Ctx();
       }
@@ -80,14 +128,13 @@ class RadioVoiceEngine {
     const noise = ctx.createBufferSource();
     noise.buffer = noiseBuffer;
 
-    // VHF aviation bandpass filter (300Hz - 3000Hz)
     const bandpass = ctx.createBiquadFilter();
     bandpass.type = 'bandpass';
     bandpass.frequency.value = type === 'key_down' ? 1650 : 1200;
     bandpass.Q.value = 1.8;
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.setValueAtTime(0.085, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
     noise.connect(bandpass);
@@ -96,24 +143,86 @@ class RadioVoiceEngine {
     noise.start(now);
   }
 
+  private resolveAtcVoice(): SpeechSynthesisVoice | null {
+    if (this.voices.length === 0) return null;
+    if (this.settings.atcVoiceURI) {
+      const chosen = this.voices.find((v) => v.voiceURI === this.settings.atcVoiceURI);
+      if (chosen) return chosen;
+    }
+    return this.voices.find((v) => v.default) ?? this.voices[0] ?? null;
+  }
+
+  private resolvePilotVoice(voiceSeed: number): SpeechSynthesisVoice | null {
+    if (this.voices.length === 0) return null;
+    if (this.settings.pilotVoiceMode === 'CUSTOM' && this.settings.pilotVoiceURI) {
+      const chosen = this.voices.find((v) => v.voiceURI === this.settings.pilotVoiceURI);
+      if (chosen) return chosen;
+    }
+    // Prefer voices OTHER than the ATC voice so pilots clearly sound different from ATC!
+    const atcVoice = this.resolveAtcVoice();
+    const otherVoices = atcVoice
+      ? this.voices.filter((v) => v.voiceURI !== atcVoice.voiceURI)
+      : this.voices;
+    const pool = otherVoices.length > 0 ? otherVoices : this.voices;
+    return pool[Math.abs(voiceSeed) % pool.length] ?? null;
+  }
+
   /**
-   * Speaks a pilot readback using Web Speech Synthesis with distinct voice/pitch per aircraft
+   * Speaks an ATC transmission using the user's selected/default ATC voice
    */
-  speakPilotReadback(text: string, voiceSeed: number, pitch = 1.0, rate = 1.08) {
+  speakAtc(text: string, isPriority = true) {
     if (this.muted) return;
+    if (!isPriority && !this.settings.aiChatterAudio) return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+
+    // If this is a direct ATC instruction for the player, interrupt background chatter cleanly
+    if (isPriority && window.speechSynthesis.pending) {
+      window.speechSynthesis.cancel();
+    }
+
+    this.playRadioSquelch('key_down');
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'en-US';
+    utter.pitch = 1.0;
+    utter.rate = Math.max(0.8, Math.min(1.4, this.settings.speechRate));
+    utter.volume = isPriority ? 0.92 : 0.72;
+
+    const voice = this.resolveAtcVoice();
+    if (voice) utter.voice = voice;
+
+    utter.onend = () => this.playRadioSquelch('key_up');
+    window.speechSynthesis.speak(utter);
+  }
+
+  /**
+   * Speaks a pilot transmission with a distinct voice & pitch per aircraft
+   */
+  speakPilotReadback(
+    text: string,
+    voiceSeed: number,
+    pitch = 1.0,
+    rate?: number,
+    isAmbient = false
+  ) {
+    if (this.muted) return;
+    if (isAmbient && !this.settings.aiChatterAudio) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+
+    // Avoid queueing huge backlogs of ambient chatter
+    if (isAmbient && window.speechSynthesis.speaking) {
+      return;
+    }
 
     this.playRadioSquelch('key_down');
 
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'en-US';
-    utter.pitch = Math.max(0.7, Math.min(1.4, pitch));
-    utter.rate = Math.max(0.9, Math.min(1.3, rate));
-    utter.volume = 0.85;
+    utter.pitch = Math.max(0.72, Math.min(1.38, pitch));
+    utter.rate = Math.max(0.85, Math.min(1.38, rate ?? this.settings.speechRate));
+    utter.volume = isAmbient ? 0.72 : 0.88;
 
-    if (this.voices.length > 0) {
-      utter.voice = this.voices[Math.abs(voiceSeed) % this.voices.length];
-    }
+    const voice = this.resolvePilotVoice(voiceSeed);
+    if (voice) utter.voice = voice;
 
     utter.onend = () => {
       this.playRadioSquelch('key_up');

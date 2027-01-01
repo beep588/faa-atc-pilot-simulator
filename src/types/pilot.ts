@@ -25,7 +25,7 @@ export const PILOT_LEVELS: Record<PilotLevel, LevelConfig> = {
     badge: 'LEVEL 1',
     windDir: 270,
     windSpeedKts: 5,
-    aiTrafficCount: 0,
+    aiTrafficCount: 1,
     showPatternGuide: true,
     highlightRecommendedBox: true,
     requireReadbacks: false,
@@ -39,7 +39,7 @@ export const PILOT_LEVELS: Record<PilotLevel, LevelConfig> = {
     badge: 'LEVEL 2',
     windDir: 285,
     windSpeedKts: 11,
-    aiTrafficCount: 2,
+    aiTrafficCount: 3,
     showPatternGuide: true,
     highlightRecommendedBox: false,
     requireReadbacks: true,
@@ -144,7 +144,8 @@ export interface PremadeRadioBox {
 export interface PilotCommsEntry {
   id: string;
   simTimeSec: number;
-  speaker: 'ATC_GROUND' | 'ATC_TOWER' | 'PILOT' | 'CFI_COACH';
+  speaker: 'ATC_GROUND' | 'ATC_TOWER' | 'PILOT' | 'AI_PILOT' | 'CFI_COACH';
+  callsign?: string;
   text: string;
   severity: 'info' | 'success' | 'warning' | 'error';
 }
