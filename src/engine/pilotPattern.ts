@@ -1,5 +1,7 @@
 import { AirportData, RoutingGraph } from '../types/atc';
 import {
+  CrossCountryPlan,
+  FlightMissionType,
   LevelConfig,
   PatternWaypoint,
   PilotAircraft,
@@ -115,7 +117,10 @@ export function computeTrafficPattern(
   ];
 }
 
-export function createInitialPilot(airport: AirportData): PilotAircraft {
+export function createInitialPilot(
+  airport: AirportData,
+  missionType: FlightMissionType = 'PATTERN'
+): PilotAircraft {
   // Spawn at a south-side gate or GA ramp so taxiway Bravo is straightforward
   const preferredGate =
     airport.gates.find((g) => g.name === 'G21' || g.name === 'G11') ??
@@ -143,7 +148,11 @@ export function createInitialPilot(airport: AirportData): PilotAircraft {
     clearedForTakeoff: false,
     clearedToLand: false,
     reportedDownwind: false,
+    contactedDeparture: false,
+    contactedDestTower: false,
+    switchedToDestAirport: false,
     goAroundTriggered: false,
+    missionType,
     trail: [{ x: gateXY.x, y: gateXY.y }],
     manualOverride: false,
     score: 100,
@@ -192,10 +201,12 @@ export function stepPilotFlight(
   graph: RoutingGraph,
   pattern: PatternWaypoint[],
   levelConfig: LevelConfig,
-  manualTurnDir: -1 | 0 | 1
-): { pilot: PilotAircraft; events: PilotSimEvent[] } {
+  manualTurnDir: -1 | 0 | 1,
+  flightPlan?: CrossCountryPlan | null
+): { pilot: PilotAircraft; events: PilotSimEvent[]; switchToDestination?: boolean } {
   const p: PilotAircraft = { ...prev };
   const events: PilotSimEvent[] = [];
+  let switchToDestination = false;
   const rwy = getRunwayEndPosition(airport, p.targetRunway);
   const rwyDir = headingToUnitXY(rwy.end.headingDeg);
   const towerName = `${airport.name.split(' ')[0]} Tower`;
@@ -317,7 +328,84 @@ export function stepPilotFlight(
 
     case 'UPWIND': {
       if (flyTowardWaypoint(pattern[0])) {
-        p.stage = 'CROSSWIND';
+        if (p.missionType === 'CROSS_COUNTRY' && flightPlan) {
+          p.stage = 'DEPARTURE_HANDOFF';
+          const msg = `${p.spokenCallsign}, ${towerName}, leaving my airspace, contact Departure on 119.6. Good day!`;
+          events.push({
+            entry: { speaker: 'ATC_TOWER', text: msg, severity: 'success' },
+            speakText: msg,
+            voiceRole: 'TOWER',
+          });
+          events.push({
+            entry: {
+              speaker: 'CFI_COACH',
+              text: `Tower handed you off to Departure! Check in with Departure Control for your VFR flight to ${flightPlan.destAirport.icao}.`,
+              severity: 'info',
+            },
+          });
+        } else {
+          p.stage = 'CROSSWIND';
+        }
+      }
+      break;
+    }
+
+    case 'DEPARTURE_HANDOFF':
+    case 'ENROUTE_CRUISE': {
+      if (!flightPlan) break;
+      const destXY = geoToXY(flightPlan.destAirport.center, airport.center);
+      const distToDestNm = metersToNm(distXY(p, destXY));
+      const cruiseWp: PatternWaypoint = {
+        id: 'FINAL',
+        label: flightPlan.destAirport.icao,
+        x: destXY.x,
+        y: destXY.y,
+        targetAltFt: p.stage === 'ENROUTE_CRUISE' ? flightPlan.cruiseAltFt : airport.elevationFt + 1500,
+        targetSpeedKts: p.stage === 'ENROUTE_CRUISE' ? 115 : 88,
+      };
+      flyTowardWaypoint(cruiseWp, 18);
+
+      // Hand off to Destination Tower when within ~3.8 NM of destination (or 40% of short hops)
+      const handoffDistNm = Math.min(3.8, Math.max(2.2, flightPlan.distanceNm * 0.45));
+      if (distToDestNm <= handoffDistNm) {
+        if (!p.switchedToDestAirport) {
+          switchToDestination = true;
+          p.switchedToDestAirport = true;
+        }
+        p.stage = 'DEST_APPROACH_HANDOFF';
+        const destCity = flightPlan.destAirport.name.split(' ')[0];
+        const msg = `${p.spokenCallsign}, Departure, ${flightPlan.destAirport.icao} is ${distToDestNm.toFixed(1)} miles ahead. Radar service terminated, contact ${destCity} Tower on 118.3.`;
+        events.push({
+          entry: { speaker: 'ATC_DEPARTURE', text: msg, severity: 'success' },
+          speakText: msg,
+          voiceRole: 'TOWER',
+        });
+        events.push({
+          entry: {
+            speaker: 'CFI_COACH',
+            text: `Approaching ${flightPlan.destAirport.icao}! Contact ${destCity} Tower inbound for landing on Runway ${flightPlan.destAirport.activeRunway}.`,
+            severity: 'info',
+          },
+        });
+      }
+      break;
+    }
+
+    case 'DEST_APPROACH_HANDOFF':
+    case 'DEST_INBOUND': {
+      // Fly inbound to the destination runway extended final entry point, then turn onto FINAL
+      const wpFinal = pattern[5];
+      const dFinal = distXY(p, wpFinal);
+      flyTowardWaypoint(
+        {
+          ...wpFinal,
+          targetAltFt: Math.max(airport.elevationFt + 450, Math.min(p.altitudeFt, airport.elevationFt + 1100)),
+          targetSpeedKts: 82,
+        },
+        24
+      );
+      if (dFinal < 220) {
+        p.stage = 'FINAL';
       }
       break;
     }
@@ -519,5 +607,5 @@ export function stepPilotFlight(
     p.trail = [...p.trail.slice(-80), { x: p.x, y: p.y }];
   }
 
-  return { pilot: p, events };
+  return { pilot: p, events, switchToDestination };
 }

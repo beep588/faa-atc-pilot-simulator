@@ -7,7 +7,7 @@ import {
   RoutingGraph,
   XYPoint,
 } from '../types/atc';
-import { PatternWaypoint, PilotAircraft } from '../types/pilot';
+import { CrossCountryPlan, PatternWaypoint, PilotAircraft } from '../types/pilot';
 import { getFaaAirportDiagramUrl, getRunwayEndPosition } from '../data/faaAirports';
 import { distXY, geoToXY, headingToUnitXY, nmToMeters, xyToGeo } from '../utils/geo';
 import { Compass, Crosshair, ExternalLink, FileText, Map as MapIcon, Minus, Plus, X } from 'lucide-react';
@@ -55,6 +55,7 @@ interface RadarCanvasProps {
   pilot?: PilotAircraft | null;
   patternWaypoints?: PatternWaypoint[];
   showPatternGuide?: boolean;
+  flightPlan?: CrossCountryPlan | null;
 }
 
 export const RadarCanvas: React.FC<RadarCanvasProps> = ({
@@ -67,6 +68,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   pilot,
   patternWaypoints,
   showPatternGuide = true,
+  flightPlan,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -88,6 +90,28 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     panY: 0,
     moved: false,
   });
+
+  // Auto-follow pilot plane smoothly during cross-country enroute flight
+  const [followPilot, setFollowPilot] = useState(false);
+  useEffect(() => {
+    if (
+      pilot &&
+      (followPilot ||
+        pilot.stage === 'DEPARTURE_HANDOFF' ||
+        pilot.stage === 'ENROUTE_CRUISE' ||
+        pilot.stage === 'DEST_APPROACH_HANDOFF')
+    ) {
+      setCamera((prev) => ({
+        ...prev,
+        panX: pilot.x,
+        panY: pilot.y,
+        scale:
+          pilot.stage === 'ENROUTE_CRUISE'
+            ? Math.min(prev.scale, 0.085)
+            : prev.scale,
+      }));
+    }
+  }, [followPilot, pilot?.x, pilot?.y, pilot?.stage]);
 
   // Reset camera when airport changes
   useEffect(() => {
@@ -786,6 +810,38 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       }
     }
 
+    // 13B. Cross-Country Magenta GPS Route Line (Origin -> Destination)
+    if (flightPlan) {
+      const origXY = geoToXY(flightPlan.originCenter, airport.center);
+      const destXY = geoToXY(flightPlan.destAirport.center, airport.center);
+      const sOrig = worldToScreen(origXY, w, h);
+      const sDest = worldToScreen(destXY, w, h);
+
+      ctx.beginPath();
+      ctx.moveTo(sOrig.sx, sOrig.sy);
+      ctx.lineTo(sDest.sx, sDest.sy);
+      ctx.strokeStyle = 'rgba(232, 121, 249, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 6]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Destination Airport Marker Pin
+      ctx.beginPath();
+      ctx.arc(sDest.sx, sDest.sy, 8, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(217, 70, 239, 0.25)';
+      ctx.fill();
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f5d0fe';
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(`DEST: ${flightPlan.destAirport.icao}`, sDest.sx, sDest.sy - 12);
+    }
+
     // 14. Player's Pilot Aircraft (Highlighted Gold/Cyan Cessna + Flight Trail)
     if (pilot) {
       const sP = worldToScreen(pilot, w, h);
@@ -901,7 +957,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     }
 
     ctx.restore();
-  }, [airport, graph, aircraft, selectedCallsign, layers, camera, pilot, patternWaypoints, showPatternGuide, baseMap, mapOpacity]);
+  }, [airport, graph, aircraft, selectedCallsign, layers, camera, pilot, patternWaypoints, showPatternGuide, baseMap, mapOpacity, flightPlan]);
 
   // Mouse handlers for pan, zoom, and click-to-select aircraft
   const handleWheel = (e: React.WheelEvent) => {
@@ -1143,6 +1199,17 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           title="Zoom Out"
         >
           <Minus className="w-4 h-4" />
+        </button>
+        <button
+          onClick={() => setFollowPilot((f) => !f)}
+          className={`p-2 rounded-lg border transition text-[10px] font-mono-atc font-bold ${
+            followPilot
+              ? 'bg-yellow-500/25 border-yellow-400 text-yellow-200'
+              : 'bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-slate-300'
+          }`}
+          title="Toggle Auto-Follow My Plane"
+        >
+          LOCK
         </button>
         <button
           onClick={recenter}

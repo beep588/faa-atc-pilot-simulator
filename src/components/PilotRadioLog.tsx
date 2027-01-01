@@ -226,11 +226,13 @@ export const PilotRadioLog: React.FC<PilotRadioLogProps> = ({
           const isAiPilot = entry.speaker === 'AI_PILOT';
           const isCoach = entry.speaker === 'CFI_COACH';
           const isGround = entry.speaker === 'ATC_GROUND';
+          const isDeparture = entry.speaker === 'ATC_DEPARTURE';
 
           let cls = 'bg-emerald-950/40 border-emerald-500/40 text-emerald-100';
           if (isPilot) cls = 'bg-cyan-950/50 border-cyan-400/50 text-cyan-100';
           else if (isAiPilot) cls = 'bg-slate-900/75 border-slate-700/80 text-slate-300';
           else if (isCoach) cls = 'bg-amber-950/35 border-amber-500/35 text-amber-100';
+          else if (isDeparture) cls = 'bg-fuchsia-950/45 border-fuchsia-500/45 text-fuchsia-100';
           else if (isGround) cls = 'bg-sky-950/40 border-sky-500/40 text-sky-100';
 
           const speakerLabel = isPilot
@@ -239,6 +241,8 @@ export const PilotRadioLog: React.FC<PilotRadioLogProps> = ({
             ? `${entry.callsign ?? 'TRAFFIC'} (AI PILOT)`
             : isCoach
             ? 'CFI INSTRUCTOR'
+            : isDeparture
+            ? 'ATC DEPARTURE 119.6'
             : isGround
             ? entry.callsign
               ? `ATC GROUND → ${entry.callsign}`

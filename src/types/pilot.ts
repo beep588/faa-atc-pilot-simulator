@@ -1,6 +1,17 @@
-import { XYPoint } from './atc';
+import { AirportData, GeoPoint, XYPoint } from './atc';
 
 export type PilotLevel = 1 | 2 | 3;
+export type FlightMissionType = 'PATTERN' | 'CROSS_COUNTRY';
+
+export interface CrossCountryPlan {
+  originIcao: string;
+  originName: string;
+  originCenter: GeoPoint;
+  destAirport: AirportData;
+  distanceNm: number;
+  courseDeg: number;
+  cruiseAltFt: number;
+}
 
 export interface LevelConfig {
   level: PilotLevel;
@@ -75,6 +86,10 @@ export type PilotStage =
   | 'BASE'
   | 'FINAL'
   | 'GO_AROUND'
+  | 'DEPARTURE_HANDOFF'
+  | 'ENROUTE_CRUISE'
+  | 'DEST_APPROACH_HANDOFF'
+  | 'DEST_INBOUND'
   | 'LANDING_ROLL'
   | 'CLEAR_OF_RUNWAY'
   | 'TAXIING_TO_RAMP'
@@ -109,7 +124,11 @@ export interface PilotAircraft {
   clearedForTakeoff: boolean;
   clearedToLand: boolean;
   reportedDownwind: boolean;
+  contactedDeparture: boolean;
+  contactedDestTower: boolean;
+  switchedToDestAirport: boolean;
   goAroundTriggered: boolean;
+  missionType: FlightMissionType;
   trail: XYPoint[];
   manualOverride: boolean;
   score: number;
@@ -144,7 +163,7 @@ export interface PremadeRadioBox {
 export interface PilotCommsEntry {
   id: string;
   simTimeSec: number;
-  speaker: 'ATC_GROUND' | 'ATC_TOWER' | 'PILOT' | 'AI_PILOT' | 'CFI_COACH';
+  speaker: 'ATC_GROUND' | 'ATC_TOWER' | 'ATC_DEPARTURE' | 'PILOT' | 'AI_PILOT' | 'CFI_COACH';
   callsign?: string;
   text: string;
   severity: 'info' | 'success' | 'warning' | 'error';

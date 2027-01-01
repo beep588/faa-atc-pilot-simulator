@@ -7,11 +7,14 @@ import {
   SafetyMetrics,
 } from './types/atc';
 import {
+  CrossCountryPlan,
+  FlightMissionType,
   PILOT_LEVELS,
   PilotAircraft,
   PilotCommsEntry,
   PilotLevel,
 } from './types/pilot';
+import { bearingXY, geoToXY, metersToNm, xyToGeo } from './utils/geo';
 import {
   loadAirportData,
   parseCustomGeoJson,
@@ -59,8 +62,11 @@ export default function App() {
 
   // Pilot Mode state
   const [pilotLevel, setPilotLevel] = useState<PilotLevel>(1);
+  const [missionType, setMissionType] = useState<FlightMissionType>('PATTERN');
+  const [flightPlan, setFlightPlan] = useState<CrossCountryPlan | null>(null);
+  const [loadingRoute, setLoadingRoute] = useState(false);
   const [pilot, setPilot] = useState<PilotAircraft>(() =>
-    createInitialPilot(PRESET_AIRPORTS.KSAN)
+    createInitialPilot(PRESET_AIRPORTS.KSAN, 'PATTERN')
   );
   const [pilotLogs, setPilotLogs] = useState<PilotCommsEntry[]>([]);
   const manualTurnRef = useRef<-1 | 0 | 1>(0);
@@ -122,6 +128,8 @@ export default function App() {
     mode,
     pilot,
     pilotLevel,
+    missionType,
+    flightPlan,
     levelConfig,
     patternWaypoints,
     aircraft,
@@ -136,6 +144,8 @@ export default function App() {
     mode,
     pilot,
     pilotLevel,
+    missionType,
+    flightPlan,
     levelConfig,
     patternWaypoints,
     aircraft,
@@ -215,9 +225,15 @@ export default function App() {
   );
 
   const initializeSession = useCallback(
-    (apt: AirportData, lvl: PilotLevel, targetMode: 'PILOT' | 'ATC') => {
+    (
+      apt: AirportData,
+      lvl: PilotLevel,
+      targetMode: 'PILOT' | 'ATC',
+      targetMission: FlightMissionType = 'PATTERN',
+      plan: CrossCountryPlan | null = null
+    ) => {
       const cfg = PILOT_LEVELS[lvl];
-      const newPilot = createInitialPilot(apt);
+      const newPilot = createInitialPilot(apt, targetMission);
       setPilot(newPilot);
       simRef.current.pilot = newPilot;
 
@@ -285,7 +301,10 @@ export default function App() {
           id: `INIT_${Date.now()}`,
           simTimeSec: 0,
           speaker: 'CFI_COACH',
-          text: `${cfg.name} at ${apt.icao} (${apt.name}). ${cfg.description} Click a pre-made radio box below or press PUSH TO TALK (MIC) to call Ground for taxi!`,
+          text:
+            targetMission === 'CROSS_COUNTRY' && plan
+              ? `VFR Cross-Country filed: ${plan.originIcao} → ${plan.destAirport.icao} (${plan.distanceNm.toFixed(1)} NM, CRS ${Math.round(plan.courseDeg)}°, CRZ ${plan.cruiseAltFt} ft). Call ${apt.name.split(' ')[0]} Ground with ATIS ${apt.atisCode} for taxi!`
+              : `${cfg.name} at ${apt.icao} (${apt.name}). ${cfg.description} Build your radio call below or use PTT MIC to call Ground for taxi!`,
           severity: 'info',
         },
       ]);
@@ -302,7 +321,9 @@ export default function App() {
       try {
         const loaded = await loadAirportData(icao);
         setAirport(loaded);
-        initializeSession(loaded, simRef.current.pilotLevel, simRef.current.mode);
+        setMissionType('PATTERN');
+        setFlightPlan(null);
+        initializeSession(loaded, simRef.current.pilotLevel, simRef.current.mode, 'PATTERN', null);
       } catch (err) {
         const msg = err instanceof Error ? err.message : `Could not load airport ${icao}.`;
         emitPilotEvents(
@@ -348,10 +369,41 @@ export default function App() {
             s.graph,
             s.patternWaypoints,
             s.levelConfig,
-            manualTurnRef.current
+            manualTurnRef.current,
+            s.flightPlan
           );
-          simRef.current.pilot = pRes.pilot;
-          setPilot(pRes.pilot);
+
+          let nextPilot = pRes.pilot;
+
+          // Seamless cross-country handoff: switch active surface map to Destination Airport
+          // while preserving exact WGS84 position of the player's aircraft!
+          if (pRes.switchToDestination && s.flightPlan) {
+            const destApt = s.flightPlan.destAirport;
+            const currentGeo = xyToGeo({ x: nextPilot.x, y: nextPilot.y }, s.airport.center);
+            const destLocalXY = geoToXY(currentGeo, destApt.center);
+            const destMainTwy =
+              destApt.taxiways.find((t) => !t.id.startsWith('LEAD_') && t.centerline.length >= 2)?.name ?? 'A';
+            const destGate = destApt.gates[0]?.name ?? 'G1';
+
+            nextPilot = {
+              ...nextPilot,
+              x: destLocalXY.x,
+              y: destLocalXY.y,
+              targetRunway: destApt.activeRunway,
+              assignedTaxiway: destMainTwy,
+              homeGateName: destGate,
+              trail: [{ x: destLocalXY.x, y: destLocalXY.y }],
+            };
+
+            simRef.current.airport = destApt;
+            setAirport(destApt);
+            // Clear origin airport AI traffic when arriving at destination
+            simRef.current.aircraft = [];
+            setAircraft([]);
+          }
+
+          simRef.current.pilot = nextPilot;
+          setPilot(nextPilot);
           if (pRes.events.length > 0) {
             emitPilotEvents(pRes.events, nextTime);
           }
@@ -476,7 +528,8 @@ export default function App() {
         s.pilot,
         s.airport,
         s.graph,
-        s.levelConfig
+        s.levelConfig,
+        s.flightPlan
       );
 
       // Realistic radio timing: if ATC is speaking a clearance that starts movement
@@ -545,12 +598,75 @@ export default function App() {
 
   const handleSelectLevel = (lvl: PilotLevel) => {
     setPilotLevel(lvl);
-    initializeSession(airport, lvl, 'PILOT');
+    initializeSession(airport, lvl, 'PILOT', missionType, flightPlan);
+  };
+
+  const handleSelectPatternMission = () => {
+    setMissionType('PATTERN');
+    setFlightPlan(null);
+    initializeSession(airport, pilotLevel, 'PILOT', 'PATTERN', null);
+  };
+
+  const handlePlanCrossCountry = async (destIcaoInput: string) => {
+    const cleanDest = destIcaoInput.trim().toUpperCase();
+    if (cleanDest === airport.icao || cleanDest === airport.iata) {
+      emitPilotEvents(
+        [
+          {
+            entry: {
+              speaker: 'CFI_COACH',
+              text: `Pick a different destination airport than ${airport.icao} for a Cross-Country route!`,
+              severity: 'warning',
+            },
+          },
+        ],
+        simRef.current.simTimeSec
+      );
+      return;
+    }
+    setLoadingRoute(true);
+    try {
+      const destAirport = await loadAirportData(cleanDest);
+      const destXY = geoToXY(destAirport.center, airport.center);
+      const distanceNm = Math.max(2, metersToNm(Math.hypot(destXY.x, destXY.y)));
+      const courseDeg = bearingXY({ x: 0, y: 0 }, destXY);
+      // VFR hemispherical cruising altitude rule (Eastbound odd+500, Westbound even+500)
+      const isEastbound = courseDeg >= 0 && courseDeg < 180;
+      const cruiseAltFt =
+        distanceNm < 18
+          ? isEastbound
+            ? 3500
+            : 2500
+          : isEastbound
+          ? 5500
+          : 4500;
+
+      const plan: CrossCountryPlan = {
+        originIcao: airport.icao,
+        originName: airport.name,
+        originCenter: airport.center,
+        destAirport,
+        distanceNm,
+        courseDeg,
+        cruiseAltFt,
+      };
+      setMissionType('CROSS_COUNTRY');
+      setFlightPlan(plan);
+      initializeSession(airport, pilotLevel, 'PILOT', 'CROSS_COUNTRY', plan);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Could not find destination airport ${cleanDest}.`;
+      emitPilotEvents(
+        [{ entry: { speaker: 'CFI_COACH', text: msg, severity: 'error' } }],
+        simRef.current.simTimeSec
+      );
+    } finally {
+      setLoadingRoute(false);
+    }
   };
 
   const handleSetMode = (newMode: 'PILOT' | 'ATC') => {
     setMode(newMode);
-    initializeSession(airport, pilotLevel, newMode);
+    initializeSession(airport, pilotLevel, newMode, missionType, flightPlan);
   };
 
   const handleUploadGeoJson = async (file: File) => {
@@ -582,8 +698,8 @@ export default function App() {
   };
 
   const wordBankChallenge = useMemo(
-    () => getWordBankForStage(pilot, airport, levelConfig),
-    [pilot.stage, pilot.clearedToLand, pilot.assignedTaxiway, pilot.homeGateName, airport, levelConfig]
+    () => getWordBankForStage(pilot, airport, levelConfig, flightPlan),
+    [pilot.stage, pilot.clearedToLand, pilot.assignedTaxiway, pilot.homeGateName, pilot.missionType, airport, levelConfig, flightPlan]
   );
 
   const selectedAircraft = useMemo(
@@ -616,16 +732,22 @@ export default function App() {
           setPaused(false);
           setSimSpeed(spd);
         }}
-        onResetSim={() => initializeSession(airport, pilotLevel, mode)}
+        onResetSim={() => initializeSession(airport, pilotLevel, mode, missionType, flightPlan)}
         onToggleLayer={(key) => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
       />
 
       <main className="flex-1 flex min-h-0 overflow-hidden">
         {mode === 'PILOT' ? (
           <PilotSidebar
+            originIcao={airport.icao}
             pilot={pilot}
             level={pilotLevel}
+            missionType={missionType}
+            flightPlan={flightPlan}
+            loadingRoute={loadingRoute}
             onSelectLevel={handleSelectLevel}
+            onSelectPatternMission={handleSelectPatternMission}
+            onPlanCrossCountry={handlePlanCrossCountry}
           />
         ) : (
           <FlightStripPanel
@@ -657,8 +779,9 @@ export default function App() {
           onSelectAircraft={setSelectedCallsign}
           layers={layers}
           pilot={mode === 'PILOT' ? pilot : null}
-          patternWaypoints={mode === 'PILOT' ? patternWaypoints : undefined}
-          showPatternGuide={mode === 'PILOT' && levelConfig.showPatternGuide}
+          patternWaypoints={mode === 'PILOT' && missionType === 'PATTERN' ? patternWaypoints : undefined}
+          showPatternGuide={mode === 'PILOT' && missionType === 'PATTERN' && levelConfig.showPatternGuide}
+          flightPlan={mode === 'PILOT' && missionType === 'CROSS_COUNTRY' ? flightPlan : null}
         />
 
         {mode === 'PILOT' ? (

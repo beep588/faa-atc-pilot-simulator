@@ -231,7 +231,7 @@ export const TopHud: React.FC<TopHudProps> = ({
           >
             {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
           </button>
-          {[1, 2, 4].map((spd) => (
+          {[1, 2, 4, 8].map((spd) => (
             <button
               key={spd}
               onClick={() => onSetSimSpeed(spd)}
