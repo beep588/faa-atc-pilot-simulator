@@ -1,30 +1,152 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { PremadeRadioBox } from '../types/pilot';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { WordBankChallenge, WordTile } from '../types/pilot';
 import {
   isSpeechRecognitionSupported,
   SpeechRecognitionHandle,
   startPushToTalk,
 } from '../engine/voiceAudio';
-import { Mic, MicOff, Send, Sparkles } from 'lucide-react';
+import {
+  GripVertical,
+  Lightbulb,
+  Mic,
+  MicOff,
+  RotateCcw,
+  Send,
+  X,
+} from 'lucide-react';
 
 interface PilotConsoleProps {
-  boxes: PremadeRadioBox[];
+  challenge: WordBankChallenge;
+  stageKey: string;
   onTransmit: (text: string) => void;
 }
 
-export const PilotConsole: React.FC<PilotConsoleProps> = ({ boxes, onTransmit }) => {
-  const [text, setText] = useState('');
+const KIND_STYLE: Record<WordTile['kind'], string> = {
+  FACILITY: 'bg-sky-500/15 border-sky-400/45 text-sky-200 hover:border-sky-300',
+  CALLSIGN: 'bg-yellow-500/15 border-yellow-400/45 text-yellow-200 hover:border-yellow-300',
+  ACTION: 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200 hover:border-emerald-300',
+  LOCATION: 'bg-violet-500/15 border-violet-400/45 text-violet-200 hover:border-violet-300',
+  RUNWAY: 'bg-amber-500/15 border-amber-400/45 text-amber-200 hover:border-amber-300',
+};
+
+export const PilotConsole: React.FC<PilotConsoleProps> = ({
+  challenge,
+  stageKey,
+  onTransmit,
+}) => {
+  const [selectedTiles, setSelectedTiles] = useState<WordTile[]>([]);
+  const [dragOverZone, setDragOverZone] = useState(false);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [draggingFromZone, setDraggingFromZone] = useState(false);
+
   const [listening, setListening] = useState(false);
+  const [micTranscript, setMicTranscript] = useState('');
   const [micError, setMicError] = useState<string | null>(null);
   const pttRef = useRef<SpeechRecognitionHandle | null>(null);
 
   const speechSupported = useMemo(() => isSpeechRecognitionSupported(), []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // Reset assembled sentence cleanly when the flight stage changes
+  useEffect(() => {
+    setSelectedTiles([]);
+  }, [stageKey]);
+
+  const usedIds = useMemo(
+    () => new Set(selectedTiles.map((t) => t.id)),
+    [selectedTiles]
+  );
+
+  const availableTiles = useMemo(
+    () => challenge.tiles.filter((t) => !usedIds.has(t.id)),
+    [challenge.tiles, usedIds]
+  );
+
+  const addTile = (tile: WordTile, insertIndex?: number) => {
+    setSelectedTiles((prev) => {
+      if (prev.some((t) => t.id === tile.id)) return prev;
+      if (insertIndex !== undefined && insertIndex >= 0 && insertIndex <= prev.length) {
+        const next = [...prev];
+        next.splice(insertIndex, 0, tile);
+        return next;
+      }
+      return [...prev, tile];
+    });
+  };
+
+  const removeTile = (tileId: string) => {
+    setSelectedTiles((prev) => prev.filter((t) => t.id !== tileId));
+  };
+
+  const reorderTile = (draggedId: string, targetIndex: number) => {
+    setSelectedTiles((prev) => {
+      const fromIdx = prev.findIndex((t) => t.id === draggedId);
+      if (fromIdx === -1 || fromIdx === targetIndex) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(targetIndex, 0, moved);
+      return next;
+    });
+  };
+
+  // Drag handlers
+  const handleDragStartBank = (e: React.DragEvent, tile: WordTile) => {
+    e.dataTransfer.setData('text/plain', tile.id);
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggingId(tile.id);
+    setDraggingFromZone(false);
+  };
+
+  const handleDragStartZone = (e: React.DragEvent, tile: WordTile) => {
+    e.dataTransfer.setData('text/plain', tile.id);
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggingId(tile.id);
+    setDraggingFromZone(true);
+  };
+
+  const handleDropOnZone = (e: React.DragEvent) => {
     e.preventDefault();
-    if (!text.trim()) return;
-    onTransmit(text.trim());
-    setText('');
+    setDragOverZone(false);
+    const id = e.dataTransfer.getData('text/plain') || draggingId;
+    if (!id) return;
+    if (!draggingFromZone) {
+      const tile = challenge.tiles.find((t) => t.id === id);
+      if (tile) addTile(tile);
+    }
+    setDraggingId(null);
+    setDraggingFromZone(false);
+  };
+
+  const handleDropOnZoneTile = (e: React.DragEvent, targetIdx: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverZone(false);
+    const id = e.dataTransfer.getData('text/plain') || draggingId;
+    if (!id) return;
+    if (draggingFromZone) {
+      reorderTile(id, targetIdx);
+    } else {
+      const tile = challenge.tiles.find((t) => t.id === id);
+      if (tile) addTile(tile, targetIdx);
+    }
+    setDraggingId(null);
+    setDraggingFromZone(false);
+  };
+
+  const handleDropOnBank = (e: React.DragEvent) => {
+    e.preventDefault();
+    const id = e.dataTransfer.getData('text/plain') || draggingId;
+    if (id && draggingFromZone) {
+      removeTile(id);
+    }
+    setDraggingId(null);
+    setDraggingFromZone(false);
+  };
+
+  const handleTransmitSentence = () => {
+    const assembled = selectedTiles.map((t) => t.text).join(', ').trim();
+    if (!assembled) return;
+    onTransmit(assembled);
+    setSelectedTiles([]);
   };
 
   const toggleMic = () => {
@@ -35,9 +157,9 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({ boxes, onTransmit })
       return;
     }
     const handle = startPushToTalk(
-      (interim) => setText(interim),
+      (interim) => setMicTranscript(interim),
       (finalText) => {
-        setText('');
+        setMicTranscript('');
         onTransmit(finalText);
       },
       (err) => {
@@ -53,77 +175,127 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({ boxes, onTransmit })
   };
 
   return (
-    <footer className="shrink-0 bg-[#090f18] border-t border-slate-800/90 px-3 py-2.5 space-y-2.5 z-20">
-      {/* Little Pre-Made Radio Boxes */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-        {boxes.map((box) => (
-          <button
-            key={box.id}
-            onClick={() => onTransmit(box.phrase)}
-            className={`text-left p-2 rounded-lg border transition group ${
-              box.recommended
-                ? 'bg-emerald-950/55 hover:bg-emerald-900/60 border-emerald-400/80 shadow-[0_0_12px_rgba(16,185,129,0.22)]'
-                : 'bg-slate-900/90 hover:bg-slate-800/90 border-slate-700/80 hover:border-cyan-400/60'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1 mb-0.5">
-              <span
-                className={`text-[10px] font-mono-atc font-bold uppercase ${
-                  box.recommended ? 'text-emerald-300' : 'text-cyan-300'
-                }`}
-              >
-                {box.label}
-              </span>
-              {box.recommended && (
-                <span className="flex items-center gap-0.5 text-[9px] font-mono-atc font-bold px-1.5 py-0.2 rounded bg-emerald-500/25 text-emerald-200">
-                  <Sparkles className="w-2.5 h-2.5" /> NEXT
-                </span>
-              )}
-            </div>
-            <div className="text-[11px] text-slate-300 line-clamp-2 leading-snug">
-              “{box.phrase}”
-            </div>
-          </button>
-        ))}
-      </div>
+    <footer className="shrink-0 bg-[#090f18] border-t border-slate-800/90 px-3 py-2.5 space-y-2 z-20">
+      {/* Level 1 Optional Phraseology Order Hint */}
+      {challenge.promptHint && (
+        <div className="flex items-center gap-1.5 text-[11px] font-mono-atc text-amber-200/90 bg-amber-950/35 border border-amber-500/30 rounded-md px-2.5 py-1">
+          <Lightbulb className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span className="truncate">{challenge.promptHint}</span>
+        </div>
+      )}
 
-      {/* Push-to-Talk Mic + Free Text Input */}
-      <form onSubmit={handleSubmit} className="flex items-center gap-2">
+      {/* Drop Zone Row: Drag words here + Mic + Transmit */}
+      <div className="flex items-stretch gap-2">
         <button
           type="button"
           onClick={toggleMic}
           disabled={!speechSupported}
-          className={`flex items-center gap-2 px-4 py-2 rounded-lg border text-xs font-mono-atc font-bold transition shrink-0 ${
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-mono-atc font-bold transition shrink-0 ${
             listening
               ? 'bg-rose-500/30 border-rose-400 text-rose-100 animate-pulse shadow-[0_0_14px_rgba(244,63,94,0.35)]'
               : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/50 text-cyan-200 disabled:opacity-40'
           }`}
           title={
             speechSupported
-              ? 'Click to speak your pilot radio call into your microphone'
-              : 'Microphone speech recognition is not supported in this browser'
+              ? 'Push-to-Talk: Speak your radio call into your microphone'
+              : 'SpeechRecognition unavailable in this browser'
           }
         >
           {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          {listening ? 'SPEAK NOW...' : 'PUSH TO TALK (MIC)'}
+          {listening ? 'LISTENING...' : 'PTT MIC'}
         </button>
 
-        <input
-          type="text"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder='Speak with the mic, click a pre-made box above, or type your pilot call (e.g. "Ready to taxi runway 27")...'
-          className="flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700/90 text-xs font-mono-atc text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-        />
+        {/* Drag-and-Drop Sentence Assembly Zone */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOverZone(true);
+          }}
+          onDragLeave={() => setDragOverZone(false)}
+          onDrop={handleDropOnZone}
+          className={`flex-1 min-h-[44px] rounded-lg border-2 border-dashed px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 transition ${
+            dragOverZone
+              ? 'bg-cyan-950/50 border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.22)]'
+              : 'bg-slate-950/90 border-slate-700/90'
+          }`}
+        >
+          {listening && micTranscript ? (
+            <span className="text-xs font-mono-atc text-rose-200 italic">
+              🎙️ “{micTranscript}”
+            </span>
+          ) : selectedTiles.length === 0 ? (
+            <span className="text-xs font-mono-atc text-slate-500 select-none">
+              Drag & drop the little word tiles below into order here (or click them) to build your radio call...
+            </span>
+          ) : (
+            selectedTiles.map((tile, idx) => (
+              <div
+                key={tile.id}
+                draggable
+                onDragStart={(e) => handleDragStartZone(e, tile)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => handleDropOnZoneTile(e, idx)}
+                className={`flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-mono-atc font-semibold cursor-grab active:cursor-grabbing select-none shadow-sm ${KIND_STYLE[tile.kind]}`}
+              >
+                <GripVertical className="w-3 h-3 opacity-60" />
+                <span>{tile.text}</span>
+                <button
+                  type="button"
+                  onClick={() => removeTile(tile.id)}
+                  className="ml-0.5 opacity-70 hover:opacity-100"
+                  title="Remove word"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
 
         <button
-          type="submit"
-          className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold tracking-wide transition shrink-0"
+          type="button"
+          onClick={() => setSelectedTiles([])}
+          disabled={selectedTiles.length === 0}
+          className="px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-700 text-slate-300 transition shrink-0"
+          title="Clear words"
+        >
+          <RotateCcw className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleTransmitSentence}
+          disabled={selectedTiles.length === 0}
+          className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-35 text-slate-950 text-xs font-bold tracking-wide transition shrink-0"
         >
           <Send className="w-3.5 h-3.5" />
           TRANSMIT
         </button>
-      </form>
+      </div>
+
+      {/* Shuffled Word Bank (Drag tiles up into the radio box!) */}
+      <div
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={handleDropOnBank}
+        className="flex flex-wrap items-center gap-1.5 pt-0.5"
+      >
+        <span className="text-[10px] font-mono-atc font-bold text-slate-400 uppercase mr-1">
+          Word Bank:
+        </span>
+        {availableTiles.map((tile) => (
+          <div
+            key={tile.id}
+            draggable
+            onDragStart={(e) => handleDragStartBank(e, tile)}
+            onClick={() => addTile(tile)}
+            className={`flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs font-mono-atc font-medium cursor-grab active:cursor-grabbing select-none transition hover:-translate-y-0.5 ${KIND_STYLE[tile.kind]}`}
+            title="Drag into the radio box above (or click to add)"
+          >
+            <GripVertical className="w-3 h-3 opacity-50" />
+            <span>{tile.text}</span>
+          </div>
+        ))}
+      </div>
 
       {micError && (
         <div className="text-[11px] font-mono-atc text-rose-400">{micError}</div>

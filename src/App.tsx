@@ -35,7 +35,7 @@ import {
   stepPilotFlight,
 } from './engine/pilotPattern';
 import {
-  getPremadeRadioBoxes,
+  getWordBankForStage,
   handlePilotTransmission,
 } from './engine/pilotAtcAi';
 import { TopHud } from './components/TopHud';
@@ -424,9 +424,9 @@ export default function App() {
     radioVoice.setMuted(next);
   };
 
-  const premadeBoxes = useMemo(
-    () => getPremadeRadioBoxes(pilot, airport, levelConfig),
-    [pilot, airport, levelConfig]
+  const wordBankChallenge = useMemo(
+    () => getWordBankForStage(pilot, airport, levelConfig),
+    [pilot.stage, pilot.clearedToLand, pilot.assignedTaxiway, pilot.homeGateName, airport, levelConfig]
   );
 
   const selectedAircraft = useMemo(
@@ -523,7 +523,11 @@ export default function App() {
       </main>
 
       {mode === 'PILOT' ? (
-        <PilotConsole boxes={premadeBoxes} onTransmit={handlePilotTransmit} />
+        <PilotConsole
+          challenge={wordBankChallenge}
+          stageKey={`${airport.icao}_${pilot.stage}_${pilotLevel}`}
+          onTransmit={handlePilotTransmit}
+        />
       ) : (
         <CommandBar
           airport={airport}

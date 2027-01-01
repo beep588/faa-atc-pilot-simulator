@@ -117,6 +117,17 @@ export interface PilotAircraft {
   readbacksMissed: number;
 }
 
+export interface WordTile {
+  id: string;
+  text: string;
+  kind: 'FACILITY' | 'CALLSIGN' | 'ACTION' | 'LOCATION' | 'RUNWAY';
+}
+
+export interface WordBankChallenge {
+  promptHint?: string; // Shown in Level 1 only
+  tiles: WordTile[];
+}
+
 export interface PremadeRadioBox {
   id: string;
   label: string;

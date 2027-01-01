@@ -1,7 +1,179 @@
 import { AirportData, RoutingGraph } from '../types/atc';
-import { LevelConfig, PilotAircraft, PremadeRadioBox } from '../types/pilot';
+import {
+  LevelConfig,
+  PilotAircraft,
+  PremadeRadioBox,
+  WordBankChallenge,
+  WordTile,
+} from '../types/pilot';
 import { runwayToSpoken, taxiwayToPhonetic } from './phraseology';
 import { PilotSimEvent, plotPilotTaxiToRamp, plotPilotTaxiToRunway } from './pilotPattern';
+
+/**
+ * Deterministic shuffle based on stage + level so tiles don't jump around on every render
+ */
+function deterministicShuffle<T>(items: T[], seedStr: string): T[] {
+  const arr = [...items];
+  let seed = 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    seed = (seed * 31 + seedStr.charCodeAt(i)) >>> 0;
+  }
+  for (let i = arr.length - 1; i > 0; i--) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const j = seed % (i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/**
+ * Builds the shuffled drag-and-drop word tiles for the current flight stage & difficulty level.
+ */
+export function getWordBankForStage(
+  pilot: PilotAircraft,
+  airport: AirportData,
+  levelConfig: LevelConfig
+): WordBankChallenge {
+  const city = airport.name.split(' ')[0];
+  const rwy = pilot.targetRunway;
+  const oppRwy =
+    airport.runways[0]?.end1.designator === rwy
+      ? airport.runways[0].end2.designator
+      : airport.runways[0]?.end1.designator ?? '09';
+  const twyName = taxiwayToPhonetic(pilot.assignedTaxiway);
+  const altTwy = twyName === 'Bravo' ? 'Charlie' : 'Bravo';
+
+  let tiles: WordTile[] = [];
+  let promptHint: string | undefined;
+
+  if (pilot.stage === 'AT_RAMP' || pilot.stage === 'AWAITING_TAXI_READBACK' || pilot.stage === 'TAXIING_TO_RUNWAY') {
+    promptHint =
+      pilot.stage === 'AWAITING_TAXI_READBACK'
+        ? `Readback order: [Runway ${rwy}] + [taxi via ${twyName}] + [hold short of runway ${rwy}] + [Callsign]`
+        : `Call Ground: [${city} Ground] + [Callsign] + [at ${pilot.homeGateName}] + [with ${airport.atisCode}] + [ready to taxi] + [runway ${rwy}]`;
+
+    tiles = [
+      { id: 'f_gnd', text: `${city} Ground`, kind: 'FACILITY' },
+      { id: 'cs', text: pilot.spokenCallsign, kind: 'CALLSIGN' },
+      { id: 'loc_gate', text: `at ${pilot.homeGateName}`, kind: 'LOCATION' },
+      { id: 'atis', text: `with ${airport.atisCode}`, kind: 'LOCATION' },
+      { id: 'act_req_taxi', text: 'ready to taxi', kind: 'ACTION' },
+      { id: 'act_via', text: `taxi via ${twyName}`, kind: 'ACTION' },
+      { id: 'act_hs', text: `hold short of runway ${rwy}`, kind: 'ACTION' },
+      { id: 'rwy', text: `runway ${rwy}`, kind: 'RUNWAY' },
+      { id: 'act_pat', text: 'for left closed traffic', kind: 'ACTION' },
+      // Distractors
+      { id: 'd_twr', text: `${city} Tower`, kind: 'FACILITY' },
+      { id: 'd_rwy', text: `runway ${oppRwy}`, kind: 'RUNWAY' },
+    ];
+    if (levelConfig.level >= 2) {
+      tiles.push(
+        { id: 'd_twy', text: `via ${altTwy}`, kind: 'LOCATION' },
+        { id: 'd_land', text: 'cleared to land', kind: 'ACTION' }
+      );
+    }
+    if (levelConfig.level >= 3) {
+      tiles.push(
+        { id: 'd_to', text: 'cleared for takeoff', kind: 'ACTION' },
+        { id: 'd_ga', text: 'going around', kind: 'ACTION' }
+      );
+    }
+  } else if (pilot.stage === 'HOLDING_SHORT' || pilot.stage === 'AWAITING_TAKEOFF_READBACK' || pilot.stage === 'TAKEOFF_ROLL') {
+    promptHint =
+      pilot.stage === 'AWAITING_TAKEOFF_READBACK'
+        ? `Readback takeoff: [runway ${rwy}] + [cleared for takeoff] + [left closed traffic] + [Callsign]`
+        : `Call Tower: [${city} Tower] + [Callsign] + [holding short] + [runway ${rwy}] + [ready for takeoff] + [left closed traffic]`;
+
+    tiles = [
+      { id: 'f_twr', text: `${city} Tower`, kind: 'FACILITY' },
+      { id: 'cs', text: pilot.spokenCallsign, kind: 'CALLSIGN' },
+      { id: 'loc_hs', text: 'holding short', kind: 'LOCATION' },
+      { id: 'rwy', text: `runway ${rwy}`, kind: 'RUNWAY' },
+      { id: 'act_rdy', text: 'ready for takeoff', kind: 'ACTION' },
+      { id: 'act_clr_to', text: 'cleared for takeoff', kind: 'ACTION' },
+      { id: 'act_pat', text: 'left closed traffic', kind: 'ACTION' },
+      // Distractors
+      { id: 'd_gnd', text: `${city} Ground`, kind: 'FACILITY' },
+      { id: 'd_rwy', text: `runway ${oppRwy}`, kind: 'RUNWAY' },
+      { id: 'd_dw', text: 'midfield downwind', kind: 'LOCATION' },
+    ];
+    if (levelConfig.level >= 2) {
+      tiles.push(
+        { id: 'd_land', text: 'cleared to land', kind: 'ACTION' },
+        { id: 'd_ramp', text: `taxi to ${pilot.homeGateName}`, kind: 'ACTION' }
+      );
+    }
+    if (levelConfig.level >= 3) {
+      tiles.push(
+        { id: 'd_pah', text: 'position and hold', kind: 'ACTION' },
+        { id: 'd_clr', text: 'clear of runway', kind: 'LOCATION' }
+      );
+    }
+  } else if (
+    pilot.stage === 'UPWIND' ||
+    pilot.stage === 'CROSSWIND' ||
+    pilot.stage === 'DOWNWIND' ||
+    pilot.stage === 'BASE' ||
+    pilot.stage === 'FINAL' ||
+    pilot.stage === 'GO_AROUND'
+  ) {
+    promptHint =
+      pilot.stage === 'GO_AROUND'
+        ? `Acknowledge Go-Around: [going around] + [left closed traffic] + [Callsign]`
+        : pilot.clearedToLand
+        ? `Readback landing: [runway ${rwy}] + [cleared to land] + [Callsign]`
+        : `Report Downwind: [${city} Tower] + [Callsign] + [midfield left downwind] + [runway ${rwy}] + [full stop]`;
+
+    tiles = [
+      { id: 'f_twr', text: `${city} Tower`, kind: 'FACILITY' },
+      { id: 'cs', text: pilot.spokenCallsign, kind: 'CALLSIGN' },
+      { id: 'loc_dw', text: 'midfield left downwind', kind: 'LOCATION' },
+      { id: 'rwy', text: `runway ${rwy}`, kind: 'RUNWAY' },
+      { id: 'act_fs', text: 'full stop', kind: 'ACTION' },
+      { id: 'act_land', text: 'cleared to land', kind: 'ACTION' },
+      { id: 'act_ga', text: 'going around', kind: 'ACTION' },
+      { id: 'act_pat', text: 'left closed traffic', kind: 'ACTION' },
+      // Distractors
+      { id: 'd_gnd', text: `${city} Ground`, kind: 'FACILITY' },
+      { id: 'd_rwy', text: `runway ${oppRwy}`, kind: 'RUNWAY' },
+      { id: 'd_to', text: 'ready for takeoff', kind: 'ACTION' },
+    ];
+    if (levelConfig.level >= 2) {
+      tiles.push(
+        { id: 'd_taxi', text: `taxi via ${twyName}`, kind: 'ACTION' },
+        { id: 'd_hs', text: 'holding short', kind: 'LOCATION' }
+      );
+    }
+    if (levelConfig.level >= 3) {
+      tiles.push(
+        { id: 'd_base', text: 'right base', kind: 'LOCATION' },
+        { id: 'd_ramp', text: `at ${pilot.homeGateName}`, kind: 'LOCATION' }
+      );
+    }
+  } else {
+    promptHint = `Call Ground: [${city} Ground] + [Callsign] + [clear of runway ${rwy}] + [request taxi to ${pilot.homeGateName}]`;
+    tiles = [
+      { id: 'f_gnd', text: `${city} Ground`, kind: 'FACILITY' },
+      { id: 'cs', text: pilot.spokenCallsign, kind: 'CALLSIGN' },
+      { id: 'loc_clr', text: `clear of runway ${rwy}`, kind: 'LOCATION' },
+      { id: 'act_ramp', text: `request taxi to ${pilot.homeGateName}`, kind: 'ACTION' },
+      { id: 'act_via', text: `via ${twyName}`, kind: 'LOCATION' },
+      // Distractors
+      { id: 'd_twr', text: `${city} Tower`, kind: 'FACILITY' },
+      { id: 'd_to', text: 'ready for takeoff', kind: 'ACTION' },
+      { id: 'd_dw', text: 'midfield left downwind', kind: 'LOCATION' },
+      { id: 'd_rwy', text: `runway ${oppRwy}`, kind: 'RUNWAY' },
+    ];
+    if (levelConfig.level >= 2) {
+      tiles.push({ id: 'd_ga', text: 'going around', kind: 'ACTION' });
+    }
+  }
+
+  return {
+    promptHint: levelConfig.level === 1 ? promptHint : undefined,
+    tiles: deterministicShuffle(tiles, `${airport.icao}_${pilot.stage}_${levelConfig.level}`),
+  };
+}
 
 /**
  * Generates contextual pre-made pilot radio call boxes so the user can either speak via Mic
@@ -115,6 +287,39 @@ export function handlePilotTransmission(
       severity: 'info',
     },
   });
+
+  // Catch distractor word-tile mistakes for harder, realistic FAA coaching!
+  const oppRwy =
+    airport.runways[0]?.end1.designator === p.targetRunway
+      ? airport.runways[0].end2.designator
+      : airport.runways[0]?.end1.designator ?? '';
+  if (oppRwy && new RegExp(`\\brunway\\s*${oppRwy}\\b`, 'i').test(lower)) {
+    p.score = Math.max(0, p.score - 5);
+    const msg = `${p.spokenCallsign}, negative, active runway is ${rwySpoken}. Say again.`;
+    events.push({
+      entry: { speaker: 'ATC_TOWER', text: msg, severity: 'warning' },
+      speakText: msg,
+      voiceRole: 'TOWER',
+    });
+    events.push({
+      entry: {
+        speaker: 'CFI_COACH',
+        text: `Watch out! You picked Runway ${oppRwy}, but the active runway is Runway ${p.targetRunway}.`,
+        severity: 'warning',
+      },
+    });
+    return { pilot: p, events };
+  }
+  if (/position\s+and\s+hold/i.test(lower)) {
+    p.score = Math.max(0, p.score - 3);
+    events.push({
+      entry: {
+        speaker: 'CFI_COACH',
+        text: 'Deprecated phraseology! "Position and hold" was replaced by "Line up and wait" (JO 7110.65 3-9-4).',
+        severity: 'warning',
+      },
+    });
+  }
 
   const mentionsHoldShort = /hold\s*short/i.test(lower);
   const mentionsTaxi = /taxi|ground|ramp|gate/i.test(lower);
