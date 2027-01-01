@@ -35,10 +35,12 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({
   onTransmit,
 }) => {
   const [selectedTiles, setSelectedTiles] = useState<WordTile[]>([]);
+  const [typedText, setTypedText] = useState('');
   const [showHint, setShowHint] = useState(false);
   const [dragOverZone, setDragOverZone] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [draggingFromZone, setDraggingFromZone] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const [listening, setListening] = useState(false);
   const [micTranscript, setMicTranscript] = useState('');
@@ -50,6 +52,7 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({
   // Reset assembled sentence and collapse hint cleanly when the flight stage changes
   useEffect(() => {
     setSelectedTiles([]);
+    setTypedText('');
     setShowHint(false);
   }, [stageKey]);
 
@@ -145,11 +148,18 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({
   };
 
   const handleTransmitSentence = () => {
-    const assembled = selectedTiles.map((t) => t.text).join(', ').trim();
+    const parts = [
+      ...selectedTiles.map((t) => t.text),
+      ...(typedText.trim() ? [typedText.trim()] : []),
+    ];
+    const assembled = parts.join(', ').trim();
     if (!assembled) return;
     onTransmit(assembled);
     setSelectedTiles([]);
+    setTypedText('');
   };
+
+  const hasContent = selectedTiles.length > 0 || typedText.trim().length > 0;
 
   const toggleMic = () => {
     setMicError(null);
@@ -236,57 +246,82 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({
           {listening ? 'LISTENING...' : 'PTT MIC'}
         </button>
 
-        {/* Drag-and-Drop Sentence Assembly Zone */}
+        {/* Drag-and-Drop + Direct Typing Sentence Assembly Zone */}
         <div
+          onClick={() => inputRef.current?.focus()}
           onDragOver={(e) => {
             e.preventDefault();
             setDragOverZone(true);
           }}
           onDragLeave={() => setDragOverZone(false)}
           onDrop={handleDropOnZone}
-          className={`flex-1 min-h-[44px] rounded-lg border-2 border-dashed px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 transition ${
+          className={`flex-1 min-h-[44px] rounded-lg border-2 border-dashed px-2.5 py-1.5 flex flex-wrap items-center gap-1.5 cursor-text transition ${
             dragOverZone
               ? 'bg-cyan-950/50 border-cyan-400 shadow-[0_0_16px_rgba(34,211,238,0.22)]'
-              : 'bg-slate-950/90 border-slate-700/90'
+              : 'bg-slate-950/90 border-slate-700/90 focus-within:border-cyan-400/80'
           }`}
         >
           {listening && micTranscript ? (
             <span className="text-xs font-mono-atc text-rose-200 italic">
               🎙️ “{micTranscript}”
             </span>
-          ) : selectedTiles.length === 0 ? (
-            <span className="text-xs font-mono-atc text-slate-500 select-none">
-              Drag & drop the little word tiles below into order here (or click them) to build your radio call...
-            </span>
           ) : (
-            selectedTiles.map((tile, idx) => (
-              <div
-                key={tile.id}
-                draggable
-                onDragStart={(e) => handleDragStartZone(e, tile)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => handleDropOnZoneTile(e, idx)}
-                className={`flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-mono-atc font-semibold cursor-grab active:cursor-grabbing select-none shadow-sm ${KIND_STYLE[tile.kind]}`}
-              >
-                <GripVertical className="w-3 h-3 opacity-60" />
-                <span>{tile.text}</span>
-                <button
-                  type="button"
-                  onClick={() => removeTile(tile.id)}
-                  className="ml-0.5 opacity-70 hover:opacity-100"
-                  title="Remove word"
+            <>
+              {selectedTiles.map((tile, idx) => (
+                <div
+                  key={tile.id}
+                  draggable
+                  onDragStart={(e) => handleDragStartZone(e, tile)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => handleDropOnZoneTile(e, idx)}
+                  className={`flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-mono-atc font-semibold cursor-grab active:cursor-grabbing select-none shadow-sm ${KIND_STYLE[tile.kind]}`}
                 >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            ))
+                  <GripVertical className="w-3 h-3 opacity-60" />
+                  <span>{tile.text}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeTile(tile.id);
+                    }}
+                    className="ml-0.5 opacity-70 hover:opacity-100"
+                    title="Remove word"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              <input
+                ref={inputRef}
+                type="text"
+                value={typedText}
+                onChange={(e) => setTypedText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleTransmitSentence();
+                  } else if (e.key === 'Backspace' && typedText === '' && selectedTiles.length > 0) {
+                    setSelectedTiles((prev) => prev.slice(0, -1));
+                  }
+                }}
+                placeholder={
+                  selectedTiles.length === 0
+                    ? 'Type your radio call here, drag word tiles below, or use PTT MIC...'
+                    : 'Type more or press Enter...'
+                }
+                className="flex-1 min-w-[160px] bg-transparent border-none outline-none text-xs font-mono-atc text-slate-100 placeholder:text-slate-500 py-1"
+              />
+            </>
           )}
         </div>
 
         <button
           type="button"
-          onClick={() => setSelectedTiles([])}
-          disabled={selectedTiles.length === 0}
+          onClick={() => {
+            setSelectedTiles([]);
+            setTypedText('');
+          }}
+          disabled={!hasContent}
           className="px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-35 border border-slate-700 text-slate-300 transition shrink-0"
           title="Clear words"
         >
@@ -296,7 +331,7 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({
         <button
           type="button"
           onClick={handleTransmitSentence}
-          disabled={selectedTiles.length === 0}
+          disabled={!hasContent}
           className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-35 text-slate-950 text-xs font-bold tracking-wide transition shrink-0"
         >
           <Send className="w-3.5 h-3.5" />
