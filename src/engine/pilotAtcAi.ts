@@ -1,5 +1,6 @@
 import { AirportData, RoutingGraph } from '../types/atc';
 import {
+  HintStep,
   LevelConfig,
   PilotAircraft,
   PremadeRadioBox,
@@ -44,13 +45,23 @@ export function getWordBankForStage(
   const altTwy = twyName === 'Bravo' ? 'Charlie' : 'Bravo';
 
   let tiles: WordTile[] = [];
-  let promptHint: string | undefined;
+  let hintSteps: HintStep[] = [];
 
   if (pilot.stage === 'AT_RAMP' || pilot.stage === 'AWAITING_TAXI_READBACK' || pilot.stage === 'TAXIING_TO_RUNWAY') {
-    promptHint =
+    hintSteps =
       pilot.stage === 'AWAITING_TAXI_READBACK'
-        ? `Readback order: [Runway ${rwy}] + [taxi via ${twyName}] + [hold short of runway ${rwy}] + [Callsign]`
-        : `Call Ground: [${city} Ground] + [Callsign] + [at ${pilot.homeGateName}] + [with ${airport.atisCode}] + [ready to taxi] + [runway ${rwy}]`;
+        ? [
+            { label: 'Runway', guide: 'Repeat the assigned runway' },
+            { label: 'Route', guide: 'Read back your assigned taxiway' },
+            { label: 'Hold Short', guide: 'Mandatory hold-short readback' },
+            { label: 'Who you are', guide: 'End with your callsign' },
+          ]
+        : [
+            { label: 'Who to', guide: 'Ground Control' },
+            { label: 'Who you are', guide: 'Your aircraft callsign' },
+            { label: 'Where you are', guide: 'Your ramp/gate + ATIS letter' },
+            { label: 'What you want', guide: 'Ready to taxi + pattern + active runway' },
+          ];
 
     tiles = [
       { id: 'f_gnd', text: `${city} Ground`, kind: 'FACILITY' },
@@ -79,10 +90,20 @@ export function getWordBankForStage(
       );
     }
   } else if (pilot.stage === 'HOLDING_SHORT' || pilot.stage === 'AWAITING_TAKEOFF_READBACK' || pilot.stage === 'TAKEOFF_ROLL') {
-    promptHint =
+    hintSteps =
       pilot.stage === 'AWAITING_TAKEOFF_READBACK'
-        ? `Readback takeoff: [runway ${rwy}] + [cleared for takeoff] + [left closed traffic] + [Callsign]`
-        : `Call Tower: [${city} Tower] + [Callsign] + [holding short] + [runway ${rwy}] + [ready for takeoff] + [left closed traffic]`;
+        ? [
+            { label: 'Runway', guide: 'Repeat the departure runway' },
+            { label: 'Clearance', guide: 'Read back cleared for takeoff' },
+            { label: 'What you’re doing', guide: 'Pattern direction (left closed traffic)' },
+            { label: 'Who you are', guide: 'End with your callsign' },
+          ]
+        : [
+            { label: 'Who to', guide: 'Control Tower' },
+            { label: 'Who you are', guide: 'Your aircraft callsign' },
+            { label: 'Where you are', guide: 'Holding short of the active runway' },
+            { label: 'What you want', guide: 'Ready for takeoff + pattern direction' },
+          ];
 
     tiles = [
       { id: 'f_twr', text: `${city} Tower`, kind: 'FACILITY' },
@@ -117,12 +138,25 @@ export function getWordBankForStage(
     pilot.stage === 'FINAL' ||
     pilot.stage === 'GO_AROUND'
   ) {
-    promptHint =
+    hintSteps =
       pilot.stage === 'GO_AROUND'
-        ? `Acknowledge Go-Around: [going around] + [left closed traffic] + [Callsign]`
+        ? [
+            { label: 'What you’re doing', guide: 'Confirm going around' },
+            { label: 'Pattern', guide: 'State left closed traffic' },
+            { label: 'Who you are', guide: 'End with your callsign' },
+          ]
         : pilot.clearedToLand
-        ? `Readback landing: [runway ${rwy}] + [cleared to land] + [Callsign]`
-        : `Report Downwind: [${city} Tower] + [Callsign] + [midfield left downwind] + [runway ${rwy}] + [full stop]`;
+        ? [
+            { label: 'Runway', guide: 'Repeat the landing runway' },
+            { label: 'Clearance', guide: 'Read back cleared to land' },
+            { label: 'Who you are', guide: 'End with your callsign' },
+          ]
+        : [
+            { label: 'Who to', guide: 'Control Tower' },
+            { label: 'Who you are', guide: 'Your aircraft callsign' },
+            { label: 'Where you are', guide: 'Your position in the pattern + runway' },
+            { label: 'What you want', guide: 'Your landing intention (full stop)' },
+          ];
 
     tiles = [
       { id: 'f_twr', text: `${city} Tower`, kind: 'FACILITY' },
@@ -151,7 +185,12 @@ export function getWordBankForStage(
       );
     }
   } else {
-    promptHint = `Call Ground: [${city} Ground] + [Callsign] + [clear of runway ${rwy}] + [request taxi to ${pilot.homeGateName}]`;
+    hintSteps = [
+      { label: 'Who to', guide: 'Ground Control' },
+      { label: 'Who you are', guide: 'Your aircraft callsign' },
+      { label: 'Where you are', guide: 'Clear of the active runway' },
+      { label: 'What you want', guide: 'Request taxi back to your ramp/gate' },
+    ];
     tiles = [
       { id: 'f_gnd', text: `${city} Ground`, kind: 'FACILITY' },
       { id: 'cs', text: pilot.spokenCallsign, kind: 'CALLSIGN' },
@@ -170,7 +209,7 @@ export function getWordBankForStage(
   }
 
   return {
-    promptHint: levelConfig.level === 1 ? promptHint : undefined,
+    hintSteps,
     tiles: deterministicShuffle(tiles, `${airport.icao}_${pilot.stage}_${levelConfig.level}`),
   };
 }

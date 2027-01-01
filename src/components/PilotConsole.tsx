@@ -35,6 +35,7 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({
   onTransmit,
 }) => {
   const [selectedTiles, setSelectedTiles] = useState<WordTile[]>([]);
+  const [showHint, setShowHint] = useState(false);
   const [dragOverZone, setDragOverZone] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [draggingFromZone, setDraggingFromZone] = useState(false);
@@ -46,9 +47,10 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({
 
   const speechSupported = useMemo(() => isSpeechRecognitionSupported(), []);
 
-  // Reset assembled sentence cleanly when the flight stage changes
+  // Reset assembled sentence and collapse hint cleanly when the flight stage changes
   useEffect(() => {
     setSelectedTiles([]);
+    setShowHint(false);
   }, [stageKey]);
 
   const usedIds = useMemo(
@@ -175,14 +177,43 @@ export const PilotConsole: React.FC<PilotConsoleProps> = ({
   };
 
   return (
-    <footer className="shrink-0 bg-[#090f18] border-t border-slate-800/90 px-3 py-2.5 space-y-2 z-20">
-      {/* Level 1 Optional Phraseology Order Hint */}
-      {challenge.promptHint && (
-        <div className="flex items-center gap-1.5 text-[11px] font-mono-atc text-amber-200/90 bg-amber-950/35 border border-amber-500/30 rounded-md px-2.5 py-1">
-          <Lightbulb className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span className="truncate">{challenge.promptHint}</span>
-        </div>
-      )}
+    <footer className="shrink-0 bg-[#090f18] border-t border-slate-800/90 px-3 py-2 space-y-2 z-20">
+      {/* Top Strip Above Radio Input: Toggleable Hint Button + 4-W Radio Guide */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setShowHint((v) => !v)}
+          className={`flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-mono-atc font-semibold transition shrink-0 ${
+            showHint
+              ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300 hover:text-amber-200'
+          }`}
+          title="Show a radio phraseology structure hint (Who to, Who you are, Where you are, What you want)"
+        >
+          <Lightbulb className={`w-3.5 h-3.5 ${showHint ? 'text-amber-300' : 'text-amber-400/80'}`} />
+          {showHint ? 'Hide Hint' : 'Hint'}
+        </button>
+
+        {showHint ? (
+          <div className="flex flex-wrap items-center gap-1.5 flex-1">
+            {challenge.hintSteps.map((step, idx) => (
+              <div
+                key={step.label}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-950/40 border border-amber-500/30 text-[11px]"
+              >
+                <span className="font-mono-atc font-bold text-amber-300">
+                  {idx + 1}. {step.label}:
+                </span>
+                <span className="text-slate-200">{step.guide}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <span className="text-[11px] font-mono-atc text-slate-500">
+            Build your pilot radio call below or speak with the mic — click Hint if you need help.
+          </span>
+        )}
+      </div>
 
       {/* Drop Zone Row: Drag words here + Mic + Transmit */}
       <div className="flex items-stretch gap-2">

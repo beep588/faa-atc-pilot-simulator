@@ -123,8 +123,13 @@ export interface WordTile {
   kind: 'FACILITY' | 'CALLSIGN' | 'ACTION' | 'LOCATION' | 'RUNWAY';
 }
 
+export interface HintStep {
+  label: string; // e.g. "Who to", "Who you are", "Where you are", "What you want"
+  guide: string;
+}
+
 export interface WordBankChallenge {
-  promptHint?: string; // Shown in Level 1 only
+  hintSteps: HintStep[]; // Shown only when user clicks the Hint button
   tiles: WordTile[];
 }
 
