@@ -312,12 +312,65 @@ function buildAirportFromRunwayAxis(params: {
     altimeter: params.altimeter,
     atisCode: params.atisCode,
     source: 'LOCAL_FAA_FALLBACK',
+    faaDiagramFile: FAA_DIAGRAM_FILES[params.icao],
     runways,
     taxiways,
     aprons,
     hotspots,
     holdShortLines,
     gates,
+  };
+}
+
+export const FAA_DIAGRAM_FILES: Record<string, string> = {
+  KSAN: '00373AD.PDF',
+  KLAX: '00237AD.PDF',
+  KJFK: '00610AD.PDF',
+  KORD: '00166AD.PDF',
+  KSFO: '00375AD.PDF',
+  KATL: '00026AD.PDF',
+  KDFW: '06039AD.PDF',
+  KDEN: '09077AD.PDF',
+  KLAS: '00669AD.PDF',
+  KSEA: '00582AD.PDF',
+  KBOS: '00058AD.PDF',
+  KMIA: '00257AD.PDF',
+  KPHX: '00322AD.PDF',
+};
+
+/**
+ * Computes the official 4-digit FAA 28-day AIRAC d-TPP cycle code (e.g. "2613", "2701")
+ * Reference: FAA Cycle 2501 effective Jan 23, 2025 (13 cycles per year, 28 days each)
+ */
+export function getCurrentFaaAiracCycle(now = new Date()): string {
+  const epochMs = Date.UTC(2025, 0, 23); // 2025-01-23 = 2501
+  const diffDays = Math.floor((now.getTime() - epochMs) / 86400000);
+  const totalCycles = Math.max(0, Math.floor(diffDays / 28));
+  // Compute effective date of current cycle
+  const effDate = new Date(epochMs + totalCycles * 28 * 86400000);
+  const year = effDate.getUTCFullYear();
+  const startOfYear = Date.UTC(year, 0, 1);
+  const dayOfYear = Math.floor((effDate.getTime() - startOfYear) / 86400000);
+  const cycleInYear = Math.min(13, Math.floor(dayOfYear / 28) + 1);
+  const yy = String(year % 100).padStart(2, '0');
+  const cc = String(cycleInYear).padStart(2, '0');
+  return `${yy}${cc}`;
+}
+
+export function getFaaAirportDiagramUrl(icao: string, faaDiagramFile?: string): {
+  pdfUrl: string | null;
+  searchUrl: string;
+  runwaySafetyPortalUrl: string;
+  cycle: string;
+} {
+  const cleanIcao = icao.trim().toUpperCase();
+  const file = faaDiagramFile ?? FAA_DIAGRAM_FILES[cleanIcao];
+  const cycle = getCurrentFaaAiracCycle();
+  return {
+    pdfUrl: file ? `https://aeronav.faa.gov/d-tpp/${cycle}/${file}` : null,
+    searchUrl: `https://www.faa.gov/air_traffic/flight_info/aeronav/digital_products/dtpp/search/results/?cycle=${cycle}&ident=${cleanIcao}`,
+    runwaySafetyPortalUrl: 'https://www.faa.gov/airports/runway_safety/diagrams/',
+    cycle,
   };
 }
 

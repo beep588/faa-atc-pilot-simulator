@@ -8,9 +8,9 @@ import {
   XYPoint,
 } from '../types/atc';
 import { PatternWaypoint, PilotAircraft } from '../types/pilot';
-import { getRunwayEndPosition } from '../data/faaAirports';
+import { getFaaAirportDiagramUrl, getRunwayEndPosition } from '../data/faaAirports';
 import { distXY, geoToXY, headingToUnitXY, nmToMeters, xyToGeo } from '../utils/geo';
-import { Compass, Crosshair, Map as MapIcon, Minus, Plus } from 'lucide-react';
+import { Compass, Crosshair, ExternalLink, FileText, Map as MapIcon, Minus, Plus, X } from 'lucide-react';
 
 // Official FAA AIS ArcGIS MapServer Tile URLs + Esri Satellite
 const TILE_URLS: Record<Exclude<BaseMapStyle, 'DARK_RADAR'>, (z: number, y: number, x: number) => string> = {
@@ -75,7 +75,11 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   const [camera, setCamera] = useState({ panX: 0, panY: 0, scale: 0.22 });
   const [baseMap, setBaseMap] = useState<BaseMapStyle>('FAA_TAC');
   const [mapOpacity, setMapOpacity] = useState(0.75);
+  const [showFaaDiagram, setShowFaaDiagram] = useState(false);
+  const [diagramOpacity, setDiagramOpacity] = useState(0.92);
   const [, setTileTick] = useState(0);
+
+  const faaDiagramInfo = getFaaAirportDiagramUrl(airport.icao, airport.faaDiagramFile);
   const dragRef = useRef<{ active: boolean; startX: number; startY: number; panX: number; panY: number; moved: boolean }>({
     active: false,
     startX: 0,
@@ -1012,6 +1016,18 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
               {label}
             </button>
           ))}
+          <button
+            onClick={() => setShowFaaDiagram((v) => !v)}
+            className={`ml-1 flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono-atc font-bold border transition ${
+              showFaaDiagram
+                ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
+                : 'bg-slate-900 text-amber-300 border-amber-500/35 hover:bg-amber-500/15'
+            }`}
+            title="Toggle Official FAA Runway Safety Airport Diagram PDF"
+          >
+            <FileText className="w-3 h-3" />
+            FAA Diagram
+          </button>
         </div>
         {baseMap !== 'DARK_RADAR' && (
           <div className="flex items-center gap-1.5 pl-1.5 border-l border-slate-800">
@@ -1028,6 +1044,89 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           </div>
         )}
       </div>
+
+      {/* Official FAA Runway Safety Airport Diagram Overlay Plate */}
+      {showFaaDiagram && (
+        <div
+          className="absolute top-12 right-14 w-[420px] max-w-[85%] h-[78%] bg-slate-950 border border-amber-400/50 rounded-xl shadow-2xl flex flex-col overflow-hidden z-30"
+          style={{ opacity: diagramOpacity }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+        >
+          <div className="px-3 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <FileText className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="text-[11px] font-mono-atc font-bold text-amber-200 truncate">
+                FAA AIRPORT DIAGRAM — {airport.icao} (AIRAC {faaDiagramInfo.cycle})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <input
+                type="range"
+                min={0.35}
+                max={1}
+                step={0.05}
+                value={diagramOpacity}
+                onChange={(e) => setDiagramOpacity(Number(e.target.value))}
+                className="w-14 accent-amber-400 cursor-pointer"
+                title="Diagram Plate Opacity"
+              />
+              <a
+                href={faaDiagramInfo.pdfUrl ?? faaDiagramInfo.searchUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-slate-400 hover:text-amber-300 transition"
+                title="Open Official FAA Diagram PDF in New Tab"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+              <button
+                onClick={() => setShowFaaDiagram(false)}
+                className="text-slate-400 hover:text-slate-100 transition"
+                title="Close FAA Diagram"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {faaDiagramInfo.pdfUrl ? (
+            <iframe
+              key={faaDiagramInfo.pdfUrl}
+              src={`${faaDiagramInfo.pdfUrl}#toolbar=1&navpanes=0&view=FitH`}
+              title={`FAA Airport Diagram ${airport.icao}`}
+              className="flex-1 w-full bg-white"
+            />
+          ) : (
+            <div className="flex-1 p-4 flex flex-col items-center justify-center text-center space-y-3">
+              <FileText className="w-8 h-8 text-amber-400/70" />
+              <div className="text-xs text-slate-300">
+                Direct PDF plate code for <span className="font-mono-atc font-bold text-amber-300">{airport.icao}</span> can be looked up directly on the FAA Runway Safety portal.
+              </div>
+              <a
+                href={faaDiagramInfo.searchUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-xs font-mono-atc font-semibold transition"
+              >
+                Open {airport.icao} on FAA d-TPP
+              </a>
+            </div>
+          )}
+
+          <div className="px-3 py-1.5 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between text-[10px] font-mono-atc text-slate-400">
+            <span>Source: FAA Runway Safety / AeroNav d-TPP</span>
+            <a
+              href={faaDiagramInfo.runwaySafetyPortalUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-cyan-400 hover:underline"
+            >
+              faa.gov/airports/runway_safety/diagrams
+            </a>
+          </div>
+        </div>
+      )}
 
       {/* Bottom-right Zoom Controls */}
       <div className="absolute bottom-3 right-3 flex flex-col gap-1.5">

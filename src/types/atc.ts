@@ -82,6 +82,7 @@ export interface AirportData {
   altimeter: string;
   atisCode: string;
   source: DataSourceType;
+  faaDiagramFile?: string; // Official FAA d-TPP Airport Diagram PDF (e.g. "00373AD.PDF")
   faaLayerCounts?: {
     runways: number;
     taxiways: number;
