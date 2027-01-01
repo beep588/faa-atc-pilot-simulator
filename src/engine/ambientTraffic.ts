@@ -2,9 +2,7 @@ import { Aircraft, AirportData, RoutingGraph, SafetyMetrics } from '../types/atc
 import { LevelConfig, PilotAircraft } from '../types/pilot';
 import { getRunwayEndPosition } from '../data/faaAirports';
 import { distXY, metersToNm } from '../utils/geo';
-import { parseAtcCommand } from './phraseology';
 import {
-  applyAtcCommand,
   getRunwayOccupants,
   spawnArrival,
   spawnDeparture,
@@ -15,6 +13,17 @@ import { PilotSimEvent } from './pilotPattern';
 export interface AmbientDirectorState {
   lastActionSec: number;
   lastSpawnSec: number;
+  busyTalking: boolean;
+}
+
+export interface PendingAiCommand {
+  commandText: string;
+  spokenAtc: string;
+  speaker: 'ATC_GROUND' | 'ATC_TOWER';
+  targetCallsign: string;
+  targetVoiceSeed: number;
+  targetVoicePitch: number;
+  targetVoiceRate: number;
 }
 
 /**
@@ -43,6 +52,7 @@ export function stepAmbientAiTraffic(
     pilotPitch?: number;
     pilotRate?: number;
   })[];
+  pendingAiCommand?: PendingAiCommand;
 } {
   const commsEvents: (PilotSimEvent & {
     isAmbient?: boolean;
@@ -86,8 +96,9 @@ export function stepAmbientAiTraffic(
   const mainTwy =
     airport.taxiways.find((t) => !t.id.startsWith('LEAD_') && t.centerline.length >= 2)?.name ?? 'B';
 
-  // 2. AI ATC issues clearances to waiting AI aircraft (spaced out every ~9 sim seconds so radio isn't chaotic)
-  if (simTimeSec - nextDirector.lastActionSec >= 9) {
+  // 2. AI ATC issues clearances to waiting AI aircraft (only when radio is free, spaced ~10s apart)
+  let pendingAiCommand: PendingAiCommand | undefined;
+  if (!nextDirector.busyTalking && simTimeSec - nextDirector.lastActionSec >= 10) {
     const occupants = getRunwayOccupants(activeList, airport, airport.activeRunway);
     const runwayClear = occupants.length === 0 && !playerOnRunwayOrShortFinal;
 
@@ -147,46 +158,23 @@ export function stepAmbientAiTraffic(
     }
 
     if (cmdToIssue) {
+      // Do NOT move the AI aircraft yet! Return pendingAiCommand so App.tsx speaks ATC first,
+      // then the AI pilot reads it back, and ONLY AFTER ATC finishes speaking does the plane move!
       nextDirector.lastActionSec = simTimeSec;
-      const parsed = parseAtcCommand(cmdToIssue.text, activeList, airport, cmdToIssue.target.callsign);
-      const applied = applyAtcCommand(parsed, activeList, airport, graph);
-      activeList = applied.updatedAircraft;
-
-      // Spoken ATC instruction (uses default ATC voice!)
+      nextDirector.busyTalking = true;
       const spokenAtc = cmdToIssue.text.replace(
         cmdToIssue.target.callsign,
         cmdToIssue.target.spokenCallsign
       );
-      commsEvents.push({
-        entry: {
-          speaker: cmdToIssue.speaker,
-          callsign: cmdToIssue.target.callsign,
-          text: spokenAtc,
-          severity: 'info',
-        },
-        speakText: spokenAtc,
-        voiceRole: cmdToIssue.speaker === 'ATC_GROUND' ? 'GROUND' : 'TOWER',
-        isAmbient: true,
-      });
-
-      // Spoken AI Pilot readback (uses that pilot's distinct voice!)
-      for (const ev of applied.events) {
-        if (ev.entry && ev.entry.speaker === 'PILOT') {
-          commsEvents.push({
-            entry: {
-              speaker: 'AI_PILOT',
-              callsign: ev.entry.callsign,
-              text: ev.entry.text,
-              severity: 'info',
-            },
-            speakText: ev.speakText,
-            isAmbient: true,
-            pilotVoiceSeed: ev.voiceSeed,
-            pilotPitch: ev.voicePitch,
-            pilotRate: ev.voiceRate,
-          });
-        }
-      }
+      pendingAiCommand = {
+        commandText: cmdToIssue.text,
+        spokenAtc,
+        speaker: cmdToIssue.speaker,
+        targetCallsign: cmdToIssue.target.callsign,
+        targetVoiceSeed: cmdToIssue.target.voiceSeed,
+        targetVoicePitch: cmdToIssue.target.voicePitch,
+        targetVoiceRate: cmdToIssue.target.voiceRate,
+      };
     }
   }
 
@@ -232,5 +220,6 @@ export function stepAmbientAiTraffic(
     metrics: simRes.metrics,
     director: nextDirector,
     commsEvents,
+    pendingAiCommand,
   };
 }

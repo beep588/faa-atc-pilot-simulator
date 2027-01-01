@@ -40,6 +40,7 @@ import {
 } from './engine/pilotAtcAi';
 import {
   AmbientDirectorState,
+  PendingAiCommand,
   stepAmbientAiTraffic,
 } from './engine/ambientTraffic';
 import { TopHud } from './components/TopHud';
@@ -66,6 +67,7 @@ export default function App() {
   const ambientDirectorRef = useRef<AmbientDirectorState>({
     lastActionSec: -6,
     lastSpawnSec: 0,
+    busyTalking: false,
   });
 
   // ATC Mode + Ambient Traffic state
@@ -194,12 +196,15 @@ export default function App() {
               ev.pilotVoiceSeed ?? 1,
               ev.pilotPitch ?? 1.0,
               ev.pilotRate,
-              true
+              true,
+              ev.onSpeechComplete
             );
           } else {
             // ATC Ground & Tower always use the default/selected ATC voice!
-            radioVoice.speakAtc(ev.speakText, !ev.isAmbient);
+            radioVoice.speakAtc(ev.speakText, !ev.isAmbient, ev.onSpeechComplete);
           }
+        } else if (ev.onSpeechComplete) {
+          ev.onSpeechComplete();
         }
       }
       if (newLogs.length > 0) {
@@ -247,7 +252,7 @@ export default function App() {
         atcInitEvents.push({ ...arr1.event, speakText: undefined });
       } else {
         // Live AI traffic for Pilot Mode (Levels 1-3) — actually moves & talks to ATC!
-        ambientDirectorRef.current = { lastActionSec: -6, lastSpawnSec: 0 };
+        ambientDirectorRef.current = { lastActionSec: -6, lastSpawnSec: 0, busyTalking: false };
         const reserved = [{ callsign: newPilot.callsign } as Aircraft];
         if (cfg.aiTrafficCount >= 1) {
           const d1 = spawnDeparture(apt, [...initialList, ...reserved], 0, 'SWA89');
@@ -371,6 +376,71 @@ export default function App() {
           if (aiRes.commsEvents.length > 0) {
             emitPilotEvents(aiRes.commsEvents, nextTime);
           }
+
+          // Realistic ATC -> AI Pilot timing: ATC speaks first while plane holds,
+          // then AI pilot reads back and begins moving ONLY after ATC finishes saying "cleared"!
+          if (aiRes.pendingAiCommand) {
+            const cmd: PendingAiCommand = aiRes.pendingAiCommand;
+            emitPilotEvents(
+              [
+                {
+                  entry: {
+                    speaker: cmd.speaker,
+                    callsign: cmd.targetCallsign,
+                    text: cmd.spokenAtc,
+                    severity: 'info',
+                  },
+                  speakText: cmd.spokenAtc,
+                  voiceRole: cmd.speaker === 'ATC_GROUND' ? 'GROUND' : 'TOWER',
+                  isAmbient: true,
+                  onSpeechComplete: () => {
+                    const cur = simRef.current;
+                    if (cur.mode !== 'PILOT') {
+                      ambientDirectorRef.current.busyTalking = false;
+                      return;
+                    }
+                    const parsed = parseAtcCommand(
+                      cmd.commandText,
+                      cur.aircraft,
+                      cur.airport,
+                      cmd.targetCallsign
+                    );
+                    const applied = applyAtcCommand(parsed, cur.aircraft, cur.airport, cur.graph);
+                    simRef.current.aircraft = applied.updatedAircraft;
+                    setAircraft(applied.updatedAircraft);
+
+                    const readbackEv = applied.events.find((e) => e.entry?.speaker === 'PILOT');
+                    if (readbackEv?.entry) {
+                      emitPilotEvents(
+                        [
+                          {
+                            entry: {
+                              speaker: 'AI_PILOT',
+                              callsign: readbackEv.entry.callsign,
+                              text: readbackEv.entry.text,
+                              severity: 'info',
+                            },
+                            speakText: readbackEv.speakText,
+                            isAmbient: true,
+                            pilotVoiceSeed: cmd.targetVoiceSeed,
+                            pilotPitch: cmd.targetVoicePitch,
+                            pilotRate: cmd.targetVoiceRate,
+                            onSpeechComplete: () => {
+                              ambientDirectorRef.current.busyTalking = false;
+                            },
+                          },
+                        ],
+                        cur.simTimeSec
+                      );
+                    } else {
+                      ambientDirectorRef.current.busyTalking = false;
+                    }
+                  },
+                },
+              ],
+              nextTime
+            );
+          }
         } else {
           const res = stepSimulation(
             s.aircraft,
@@ -400,6 +470,7 @@ export default function App() {
   const handlePilotTransmit = useCallback(
     (rawText: string) => {
       const s = simRef.current;
+      const prevStage = s.pilot.stage;
       const res = handlePilotTransmission(
         rawText,
         s.pilot,
@@ -407,10 +478,39 @@ export default function App() {
         s.graph,
         s.levelConfig
       );
-      simRef.current.pilot = res.pilot;
-      setPilot(res.pilot);
-      if (res.events.length > 0) {
-        emitPilotEvents(res.events, s.simTimeSec);
+
+      // Realistic radio timing: if ATC is speaking a clearance that starts movement
+      // (taxiing out, taking off, or taxiing to ramp), hold the plane until ATC finishes talking!
+      const startsMovement =
+        res.pilot.stage !== prevStage &&
+        (res.pilot.stage === 'TAXIING_TO_RUNWAY' ||
+          res.pilot.stage === 'TAKEOFF_ROLL' ||
+          res.pilot.stage === 'TAXIING_TO_RAMP');
+
+      const spokenAtcIdx = res.events.findIndex(
+        (ev) => ev.speakText && (ev.entry.speaker === 'ATC_GROUND' || ev.entry.speaker === 'ATC_TOWER')
+      );
+
+      if (startsMovement && spokenAtcIdx !== -1) {
+        const targetPilotState = res.pilot;
+        const eventsWithRelease = res.events.map((ev, idx) =>
+          idx === spokenAtcIdx
+            ? {
+                ...ev,
+                onSpeechComplete: () => {
+                  simRef.current.pilot = targetPilotState;
+                  setPilot(targetPilotState);
+                },
+              }
+            : ev
+        );
+        emitPilotEvents(eventsWithRelease, s.simTimeSec);
+      } else {
+        simRef.current.pilot = res.pilot;
+        setPilot(res.pilot);
+        if (res.events.length > 0) {
+          emitPilotEvents(res.events, s.simTimeSec);
+        }
       }
     },
     [emitPilotEvents]

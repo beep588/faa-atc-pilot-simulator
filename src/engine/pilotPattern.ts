@@ -28,6 +28,7 @@ export interface PilotSimEvent {
   entry: Omit<PilotCommsEntry, 'id' | 'simTimeSec'>;
   speakText?: string;
   voiceRole?: 'GROUND' | 'TOWER';
+  onSpeechComplete?: () => void;
 }
 
 /**

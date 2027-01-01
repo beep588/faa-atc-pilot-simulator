@@ -168,12 +168,29 @@ class RadioVoiceEngine {
   }
 
   /**
-   * Speaks an ATC transmission using the user's selected/default ATC voice
+   * Speaks an ATC transmission using the user's selected/default ATC voice.
+   * Calls `onComplete` right after ATC finishes speaking (with a safe fallback timer).
    */
-  speakAtc(text: string, isPriority = true) {
-    if (this.muted) return;
-    if (!isPriority && !this.settings.aiChatterAudio) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  speakAtc(text: string, isPriority = true, onComplete?: () => void) {
+    const finishOnce = (() => {
+      let called = false;
+      return () => {
+        if (called) return;
+        called = true;
+        onComplete?.();
+      };
+    })();
+
+    const estMs = Math.max(900, Math.min(7500, Math.round((text.length * 58) / this.settings.speechRate)));
+
+    if (this.muted || (!isPriority && !this.settings.aiChatterAudio)) {
+      if (onComplete) setTimeout(finishOnce, Math.min(2200, estMs * 0.45));
+      return;
+    }
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      if (onComplete) setTimeout(finishOnce, Math.min(2200, estMs * 0.45));
+      return;
+    }
 
     // If this is a direct ATC instruction for the player, interrupt background chatter cleanly
     if (isPriority && window.speechSynthesis.pending) {
@@ -190,26 +207,56 @@ class RadioVoiceEngine {
     const voice = this.resolveAtcVoice();
     if (voice) utter.voice = voice;
 
-    utter.onend = () => this.playRadioSquelch('key_up');
+    // Safety fallback timer in case browser SpeechSynthesis drops onend
+    const safetyTimer = setTimeout(finishOnce, estMs + 2500);
+
+    utter.onend = () => {
+      clearTimeout(safetyTimer);
+      this.playRadioSquelch('key_up');
+      setTimeout(finishOnce, 320);
+    };
+    utter.onerror = () => {
+      clearTimeout(safetyTimer);
+      finishOnce();
+    };
     window.speechSynthesis.speak(utter);
   }
 
   /**
-   * Speaks a pilot transmission with a distinct voice & pitch per aircraft
+   * Speaks a pilot transmission with a distinct voice & pitch per aircraft.
+   * Calls `onComplete` right after the pilot finishes speaking.
    */
   speakPilotReadback(
     text: string,
     voiceSeed: number,
     pitch = 1.0,
     rate?: number,
-    isAmbient = false
+    isAmbient = false,
+    onComplete?: () => void
   ) {
-    if (this.muted) return;
-    if (isAmbient && !this.settings.aiChatterAudio) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const finishOnce = (() => {
+      let called = false;
+      return () => {
+        if (called) return;
+        called = true;
+        onComplete?.();
+      };
+    })();
+
+    const effectiveRate = Math.max(0.85, Math.min(1.38, rate ?? this.settings.speechRate));
+    const estMs = Math.max(800, Math.min(6000, Math.round((text.length * 55) / effectiveRate)));
+
+    if (this.muted || (isAmbient && !this.settings.aiChatterAudio)) {
+      if (onComplete) setTimeout(finishOnce, Math.min(1800, estMs * 0.4));
+      return;
+    }
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      if (onComplete) setTimeout(finishOnce, Math.min(1800, estMs * 0.4));
+      return;
+    }
 
     // Avoid queueing huge backlogs of ambient chatter
-    if (isAmbient && window.speechSynthesis.speaking) {
+    if (isAmbient && window.speechSynthesis.speaking && !onComplete) {
       return;
     }
 
@@ -218,14 +265,22 @@ class RadioVoiceEngine {
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'en-US';
     utter.pitch = Math.max(0.72, Math.min(1.38, pitch));
-    utter.rate = Math.max(0.85, Math.min(1.38, rate ?? this.settings.speechRate));
+    utter.rate = effectiveRate;
     utter.volume = isAmbient ? 0.72 : 0.88;
 
     const voice = this.resolvePilotVoice(voiceSeed);
     if (voice) utter.voice = voice;
 
+    const safetyTimer = setTimeout(finishOnce, estMs + 2500);
+
     utter.onend = () => {
+      clearTimeout(safetyTimer);
       this.playRadioSquelch('key_up');
+      setTimeout(finishOnce, 250);
+    };
+    utter.onerror = () => {
+      clearTimeout(safetyTimer);
+      finishOnce();
     };
 
     window.speechSynthesis.speak(utter);
